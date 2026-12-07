@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -127,6 +128,13 @@ def save_message_to_app(conversation_id: int, role: str, content: str) -> None:
                 import time; time.sleep(1)
 
 
+ROLE_REMINDER = (
+    "Remember: you are {name}, the person being talked to — not the Christian. Never offer to pray "
+    "for or with them, never offer to lead a prayer, and never explain the gospel or quote Scripture "
+    "to persuade them. Only pray if they lead you, repeating each line once. Reply as {name} only, "
+    "in 1 to 3 short sentences."
+)
+
 # --- Voice cost controls -------------------------------------------------------------
 DEFAULT_MAX_CALL_SECONDS = 15 * 60   # longest a single voice conversation may run
 WRAP_UP_WARNING_SECONDS = 2 * 60     # persona mentions time is short this long before the end
@@ -195,6 +203,7 @@ class WitnessPersona(Agent):
             kwargs["chat_ctx"] = chat_ctx
         super().__init__(**kwargs)
         self._persona_name = persona_name
+        self._character_name = character_name
         self._conversation_id = conversation_id
         self._last_saved_user: str | None = None
         self._last_saved_assistant: str | None = None
@@ -204,48 +213,57 @@ class WitnessPersona(Agent):
     async def on_user_turn_completed(
         self, turn_ctx: agent_llm.ChatContext, new_message: agent_llm.ChatMessage
     ) -> None:
-        """Called after the user finishes speaking (not fired by every model) — save it."""
+        """Called after the user finishes speaking (not fired by every model) — save it,
+        and remind the model of its role so it never slips into acting like the Christian."""
         self.save_user_turn(new_message.text_content)
+        turn_ctx.add_message(role="system", content=ROLE_REMINDER.format(name=self._character_name))
 
     async def llm_node(self, chat_ctx, tools, model_settings):
-        """Pass replies through, but stop if the model starts saying the same line again
-        (it can loop on "repeat after me" prayers)."""
-        prev_line: str | None = None
-        cur = ""
-        first_line_done = False
+        """Pass replies through sentence by sentence, with two safety checks:
+        - drop any sentence where the persona acts like the Christian (offering to pray
+          with/for the person or to lead a prayer) — that's the user's job;
+        - stop the reply if the model starts saying the same sentence again (it can loop
+          on "repeat after me" prayers)."""
+        prev: str | None = None
+        buf = ""
 
         def norm(t: str) -> str:
-            return " ".join(t.lower().replace(".", "").replace(",", "").split())
+            return " ".join(re.sub(r"[^a-z0-9 ]", " ", t.lower()).split())
+
+        def ok(sentence: str) -> bool | None:
+            """True = say it, False = skip it, None = stop the reply."""
+            n = norm(sentence)
+            if not n:
+                return False
+            if prev is not None and n == norm(prev):
+                logger.info("Stopped a repeating reply: %r", sentence)
+                return None
+            if WITNESS_ROLE_PATTERN.search(n):
+                logger.info("Dropped an out-of-role sentence: %r", sentence)
+                return False
+            return True
 
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             text = chunk if isinstance(chunk, str) else getattr(getattr(chunk, "delta", None), "content", None)
             if not isinstance(text, str) or not text:
                 yield chunk
                 continue
-            for part in text.splitlines(keepends=True):
-                ends_line = part.endswith("\n")
-                piece = part.rstrip("\n")
-                if not first_line_done:
-                    # The first line streams straight through so speech starts quickly.
-                    cur += piece
-                    if piece:
-                        yield piece
-                    if ends_line:
-                        prev_line, cur, first_line_done = cur, "", True
-                    continue
-                cur += piece
-                if ends_line:
-                    if not cur.strip():
-                        cur = ""
-                        continue
-                    if prev_line is not None and norm(cur) == norm(prev_line):
-                        logger.info("Stopped a repeating reply: %r", cur)
-                        return
-                    yield " " + cur
-                    prev_line, cur = cur, ""
-        if first_line_done and cur.strip():
-            if prev_line is None or norm(cur) != norm(prev_line):
-                yield " " + cur
+            buf += text
+            while True:
+                m = SENTENCE_END.search(buf)
+                if not m:
+                    break
+                sentence, buf = buf[: m.end()], buf[m.end():]
+                verdict = ok(sentence)
+                if verdict is None:
+                    return
+                if verdict:
+                    yield (" " if prev is not None else "") + sentence.strip()
+                    prev = sentence
+        if buf.strip():
+            verdict = ok(buf)
+            if verdict:
+                yield (" " if prev is not None else "") + buf.strip()
 
     def save_user_turn(self, text: str | None) -> None:
         """Save what the witness said. Several events can report the same words, so
@@ -287,6 +305,16 @@ BUDGET_TTS_VOICES = {
     "aria": "ara", "ara": "ara", "eve": "eve", "leo": "leo", "rex": "rex", "sal": "sal",
     "orion": "orion", "cove": "luna", "aurora": "celeste", "vale": "atlas",
 }
+SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s|[A-Z]|$)|\n+")
+# Things only the Christian (the user) does — the persona must never offer them.
+WITNESS_ROLE_PATTERN = re.compile(
+    r"\b(would you like|do you want|want) me to (pray|lead)"
+    r"|\bi (could|can|will|ll|would like to|d like to|d love to) (lead you|pray with you|pray for you)"
+    r"|\blet me (pray|lead)"
+    r"|\b(shall|can|should) we pray together"
+    r"|\bpray (this|the|a) (simple )?prayer (after|with) me"
+    r"|\brepeat after me"
+)
 BUDGET_LLM_MODEL = os.environ.get("BUDGET_LLM_MODEL", "grok-4-1-fast-non-reasoning")
 
 
