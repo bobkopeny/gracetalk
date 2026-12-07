@@ -19,6 +19,7 @@ type TrialStatus = {
   feedbackBonusDays: number;
   practices: number;
   surveyDue: boolean;
+  voiceMinutesLeft: number;
 };
 
 export function useTrialStatus() {
@@ -193,6 +194,7 @@ export function TrialGate() {
           <Clock className="w-4 h-4 text-primary" />
           <span>
             Free trial: <strong>{status.daysLeft} day{status.daysLeft === 1 ? "" : "s"}</strong> left
+            <span className="text-muted-foreground"> · {status.voiceMinutesLeft} voice min</span>
           </span>
           {!status.feedbackBonusEarned && (
             <Button size="sm" variant="secondary" className="h-7 rounded-full text-xs" onClick={() => setSurveyOpen(true)}>

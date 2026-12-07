@@ -11,7 +11,7 @@ import { AccessToken, RoomServiceClient, AgentDispatchClient } from "livekit-ser
 import rateLimit from "express-rate-limit";
 import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } from "./accountRoutes";
 import { realFirstName } from "@shared/personaDisplay";
-import { runTrialMigrations, registerTrialRoutes, requireActiveTrial } from "./trial";
+import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES } from "./trial";
 import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
 
 const openai = new OpenAI({
@@ -981,6 +981,42 @@ No preamble, no explanation, just the suggestion.`;
   });
 
   // --- Agent callback (agent saves voice transcripts back to the DB) ---
+  // Voice agent reports how long a call lasted (counts toward the trial's voice minutes).
+  app.post("/api/agent/voice-usage", async (req, res) => {
+    const secret = req.headers["x-agent-secret"];
+    if (!secret || secret !== process.env.GRACETALK_AGENT_SECRET) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+    const { conversationId, roomName, seconds } = req.body ?? {};
+    if (!roomName || typeof seconds !== "number") return res.status(400).json({ message: "roomName and seconds required" });
+    const conversation = conversationId ? await storage.getConversation(Number(conversationId)) : undefined;
+    await recordVoiceUsage(String(roomName), conversation?.id ?? null, conversation?.userId ?? null, seconds);
+    res.status(204).send();
+  });
+
+  // Voice agent asks to close a call (time limit or long silence); this disconnects the user too.
+  app.post("/api/agent/rooms/end", async (req, res) => {
+    const secret = req.headers["x-agent-secret"];
+    if (!secret || secret !== process.env.GRACETALK_AGENT_SECRET) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+    const roomName = String(req.body?.roomName ?? "");
+    const { LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET } = process.env;
+    if (!roomName || !LIVEKIT_URL || !LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) return res.status(400).json({ message: "Cannot end room" });
+    try {
+      await new RoomServiceClient(LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET).deleteRoom(roomName);
+    } catch (err: any) {
+      console.warn("[voice] could not end room", roomName, err?.message);
+    }
+    res.status(204).send();
+  });
+
+  // How many trial voice minutes the signed-in person has used.
+  app.get("/api/user/voice-usage", requireAuth, async (req, res) => {
+    const used = await voiceSecondsUsed((req.user as any).id);
+    res.json({ usedMinutes: Math.round(used / 60), includedMinutes: TRIAL_VOICE_MINUTES });
+  });
+
   app.post("/api/agent/conversations/:id/messages", async (req, res) => {
     const secret = req.headers["x-agent-secret"];
     if (!secret || secret !== process.env.GRACETALK_AGENT_SECRET) {
@@ -1018,6 +1054,15 @@ No preamble, no explanation, just the suggestion.`;
     let persona = await storage.getPersona(conversation.personaId);
     if (!persona) {
       return res.status(404).json({ message: "Persona not found" });
+    }
+
+    // Voice is the costly part: each call is capped, and the free trial includes a set number of voice minutes.
+    const maxCallSeconds = await allowedCallSeconds(req.user as any);
+    if (maxCallSeconds < 60) {
+      return res.status(402).json({
+        message: `You've used the ${TRIAL_VOICE_MINUTES} voice minutes included in your free trial. You can keep practicing by typing.`,
+        voiceLimitReached: true,
+      });
     }
 
     const apiKey = process.env.LIVEKIT_API_KEY;
@@ -1072,6 +1117,7 @@ No preamble, no explanation, just the suggestion.`;
       conversionThreshold,
       conversationId: conversation.id,
       messages: messageHistory,
+      maxCallSeconds,
     });
 
     // Create the room with metadata so the agent can read it via ctx.room.metadata

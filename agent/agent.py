@@ -125,6 +125,30 @@ def save_message_to_app(conversation_id: int, role: str, content: str) -> None:
                 import time; time.sleep(1)
 
 
+# --- Voice cost controls -------------------------------------------------------------
+DEFAULT_MAX_CALL_SECONDS = 15 * 60   # longest a single voice conversation may run
+WRAP_UP_WARNING_SECONDS = 2 * 60     # persona mentions time is short this long before the end
+IDLE_CHECK_SECONDS = 45              # no one has spoken this long -> "Are you still there?"
+IDLE_HANGUP_SECONDS = 20             # still silent after asking -> say goodbye and hang up
+
+
+def report_voice_usage(conversation_id: int | None, room_name: str, seconds: int) -> None:
+    """Tell the app how long this call lasted (counts toward the trial's voice minutes)."""
+    try:
+        _call_app("/api/agent/voice-usage", {"conversationId": conversation_id, "roomName": room_name, "seconds": seconds})
+        logger.info("Reported voice usage: room=%s seconds=%d", room_name, seconds)
+    except Exception as exc:
+        logger.warning("Failed to report voice usage: %s", exc)
+
+
+def end_room_in_app(room_name: str) -> None:
+    """Ask the app to close the call for everyone (the user's screen then shows feedback)."""
+    try:
+        _call_app("/api/agent/rooms/end", {"roomName": room_name})
+    except Exception as exc:
+        logger.warning("Failed to end room: %s", exc)
+
+
 # Saves run on one background thread: the network calls no longer freeze the voice
 # conversation, and one worker keeps the messages in the order they were spoken.
 _SAVE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gracetalk-save")
@@ -256,6 +280,9 @@ async def entrypoint(ctx: JobContext) -> None:
     persona_voice: str = metadata.get("personaVoice", os.environ.get("XAI_VOICE", "Ara"))
     conversion_threshold: int = metadata.get("conversionThreshold", 4)
     prior_messages: list[dict] = metadata.get("messages", [])
+    # Cost controls: the app decides the longest this call may run (15 minutes, or less
+    # if the person's voice allowance is nearly used up).
+    max_call_seconds: int = int(metadata.get("maxCallSeconds", DEFAULT_MAX_CALL_SECONDS))
 
     logger.info(
         "Starting session | persona=%s | conversation=%s | threshold=%d | mood=%s | prior_messages=%d",
@@ -323,6 +350,97 @@ async def entrypoint(ctx: JobContext) -> None:
         await session.generate_reply()
     except Exception as e:
         logger.warning("Could not trigger initial greeting: %s", e)
+
+    # --- Cost controls: time limit and hanging up on silence ---------------------------
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    state = {"last_activity": loop.time(), "agent_speaking": False, "asked_still_there": False,
+             "warned": False, "ending": False}
+
+    def _mark_activity() -> None:
+        state["last_activity"] = loop.time()
+        state["asked_still_there"] = False
+
+    @session.on("user_input_transcribed")
+    def _on_user_speech(ev) -> None:
+        _mark_activity()
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            _mark_activity()
+
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev) -> None:
+        new_state = getattr(ev, "new_state", None)
+        state["agent_speaking"] = new_state == "speaking"
+        if new_state in ("listening", "speaking"):
+            # Silence is counted from when the persona finishes talking.
+            state["last_activity"] = loop.time()
+
+    async def _say(instructions: str) -> None:
+        try:
+            handle = session.generate_reply(instructions=instructions)
+            await asyncio.wait_for(asyncio.shield(asyncio.ensure_future(_await_handle(handle))), timeout=20)
+        except Exception as exc:
+            logger.warning("Could not speak line: %s", exc)
+
+    async def _await_handle(handle) -> None:
+        if hasattr(handle, "wait_for_playout"):
+            await handle.wait_for_playout()
+        else:
+            await handle
+
+    async def _end_call(reason: str) -> None:
+        if state["ending"]:
+            return
+        state["ending"] = True
+        logger.info("Ending call (%s): room=%s", reason, ctx.room.name)
+        await _say(
+            "Our conversation has to end now. Say a short, warm goodbye in character (one or two "
+            "sentences), thanking them for talking with you. Do not ask a question."
+        )
+        await asyncio.sleep(1.0)
+        await loop.run_in_executor(None, end_room_in_app, ctx.room.name)
+
+    async def _watchdog() -> None:
+        while not state["ending"]:
+            await asyncio.sleep(3)
+            now = loop.time()
+            elapsed = now - started_at
+            if elapsed >= max_call_seconds:
+                await _end_call("time limit")
+                return
+            if (not state["warned"] and max_call_seconds > WRAP_UP_WARNING_SECONDS * 2
+                    and elapsed >= max_call_seconds - WRAP_UP_WARNING_SECONDS):
+                state["warned"] = True
+                await _say(
+                    "Naturally and briefly, in character, mention that you only have a couple more "
+                    "minutes to talk today, then keep the conversation going."
+                )
+                _mark_activity()
+                continue
+            if state["agent_speaking"]:
+                continue
+            silent_for = now - state["last_activity"]
+            if not state["asked_still_there"] and silent_for >= IDLE_CHECK_SECONDS:
+                state["asked_still_there"] = True
+                await _say("The other person has gone quiet for a while. Briefly ask, in character, if they're still there.")
+                state["last_activity"] = loop.time()
+                state["asked_still_there"] = True
+            elif state["asked_still_there"] and silent_for >= IDLE_HANGUP_SECONDS:
+                await _end_call("silence")
+                return
+
+    watchdog = asyncio.create_task(_watchdog())
+
+    async def _on_shutdown() -> None:
+        state["ending"] = True
+        watchdog.cancel()
+        seconds = int(loop.time() - started_at)
+        await loop.run_in_executor(None, report_voice_usage, conversation_id, ctx.room.name, seconds)
+
+    ctx.add_shutdown_callback(_on_shutdown)
 
 
 if __name__ == "__main__":

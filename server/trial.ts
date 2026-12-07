@@ -39,8 +39,18 @@ export async function runTrialMigrations() {
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
     `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS voice_usage (
+        id SERIAL PRIMARY KEY,
+        user_id VARCHAR REFERENCES users(id) ON DELETE CASCADE,
+        conversation_id INTEGER,
+        room_name TEXT UNIQUE,
+        seconds INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
     await trialConfig();
-    console.log("[db] Migration: trial_surveys ready");
+    console.log("[db] Migration: trial_surveys + voice_usage ready");
   } catch (err: any) {
     console.error("[db] Trial migration warning (non-fatal):", err?.message);
   }
@@ -126,9 +136,11 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
       completedPracticeCount(user.id),
       pool.query(`SELECT 1 FROM trial_surveys WHERE user_id = $1 LIMIT 1`, [user.id]),
     ]);
+    const voiceMinutesLeft = Math.max(0, Math.floor((TRIAL_VOICE_MINUTES * 60 - (await voiceSecondsUsed(user.id))) / 60));
     res.json({
       ...status,
       practices,
+      voiceMinutesLeft,
       // Ask once after a couple of practices; if they skipped, offer it again when the
       // trial ends so they can still earn the feedback bonus.
       surveyDue:
@@ -186,4 +198,31 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
       averages: { enjoyment: avg("enjoyment"), helpfulness: avg("helpfulness"), recommend: avg("recommend") },
     });
   });
+}
+
+
+// --- Voice minutes ---------------------------------------------------------------------
+/** Longest single voice conversation. */
+export const MAX_CALL_SECONDS = 15 * 60;
+/** Voice minutes included in the free trial (typed practice stays unlimited). */
+export const TRIAL_VOICE_MINUTES = 60;
+
+export async function voiceSecondsUsed(userId: string): Promise<number> {
+  const { rows } = await pool.query(`SELECT COALESCE(SUM(seconds), 0)::int AS s FROM voice_usage WHERE user_id = $1`, [userId]);
+  return rows[0]?.s ?? 0;
+}
+
+/** How long the next voice call may run, or 0 if the trial's voice minutes are used up. */
+export async function allowedCallSeconds(user: { id: string }): Promise<number> {
+  if (isOwner(user.id)) return MAX_CALL_SECONDS;
+  const remaining = TRIAL_VOICE_MINUTES * 60 - (await voiceSecondsUsed(user.id));
+  return Math.max(0, Math.min(MAX_CALL_SECONDS, remaining));
+}
+
+export async function recordVoiceUsage(roomName: string, conversationId: number | null, userId: string | null, seconds: number) {
+  await pool.query(
+    `INSERT INTO voice_usage (user_id, conversation_id, room_name, seconds) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (room_name) DO UPDATE SET seconds = GREATEST(voice_usage.seconds, EXCLUDED.seconds)`,
+    [userId, conversationId, roomName, Math.max(0, Math.min(Math.round(seconds), 4 * 3600))],
+  );
 }
