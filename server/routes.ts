@@ -11,6 +11,8 @@ import { AccessToken, RoomServiceClient, AgentDispatchClient } from "livekit-ser
 import rateLimit from "express-rate-limit";
 import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } from "./accountRoutes";
 import { realFirstName } from "@shared/personaDisplay";
+import { runTrialMigrations, registerTrialRoutes, requireActiveTrial } from "./trial";
+import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -27,6 +29,11 @@ const CHARACTER_NAMES: Record<string, { female: string; male: string }> = {
   "Pete":                  { female: "Jordan",  male: "Pete"    },
   "Gary":                  { female: "Jordan",  male: "Gary"    },
   "Gary Goodguy":          { female: "Jordan",  male: "Gary"    },
+  "The Jehovah's Witness":  { female: "Deborah", male: "Daniel"  },
+  "The Latter-day Saint":   { female: "Emily",   male: "Tyler"   },
+  "The Devout Muslim":      { female: "Amina",   male: "Omar"    },
+  "The Jewish Neighbor":    { female: "Miriam",  male: "Ari"     },
+  "The Devout Catholic":    { female: "Maria",   male: "Tony"    },
 };
 
 function getCharacterName(personaName: string, gender?: string | null): string {
@@ -129,6 +136,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
 
   // Account: delete account, forgot/reset password
   await runAccountMigrations();
+  await runTrialMigrations();
   registerAccountRoutes(app);
 
   // Middleware to ensure user is authenticated
@@ -146,6 +154,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     "The Professional": 3,
     "Hurt by the Church": 4,
     "The Skeptical Atheist": 5,
+    ...Object.fromEntries(WORLDVIEW_PERSONAS.map((p) => [p.name, p.difficulty])),
   };
 
   app.get(api.personas.list.path, requireAuth, async (req, res) => {
@@ -153,6 +162,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     let personas = await storage.listPersonas(userId);
     if (personas.length === 0) {
       await storage.seedDefaultPersonas(userId);
+      personas = await storage.listPersonas(userId);
+    } else if (await storage.addMissingWorldviewPersonas(userId)) {
+      // Existing accounts get the new worldview personas once.
       personas = await storage.listPersonas(userId);
     }
     // Fix difficulty for default personas that may have wrong values.
@@ -238,7 +250,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(conversations);
   });
 
-  app.post(api.conversations.create.path, requireAuth, async (req, res) => {
+  app.post(api.conversations.create.path, requireAuth, requireActiveTrial, async (req, res) => {
     const { personaId } = req.body;
     const persona = await storage.getPersona(personaId);
     if (!persona || persona.userId !== (req.user as any).id) {
@@ -283,7 +295,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // --- Messages & AI ---
-  app.post(api.conversations.messages.create.path, requireAuth, async (req, res) => {
+  app.post(api.conversations.messages.create.path, requireAuth, requireActiveTrial, async (req, res) => {
     const conversationId = Number(req.params.id);
     const { content, audio, voice = "alloy" } = req.body;
     const conversation = await storage.getConversation(conversationId);
@@ -578,7 +590,7 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
   });
 
   // --- Help Button (mid-conversation coaching) ---
-  app.post("/api/conversations/:id/help", requireAuth, async (req, res) => {
+  app.post("/api/conversations/:id/help", requireAuth, requireActiveTrial, async (req, res) => {
     const conversationId = Number(req.params.id);
     const conversation = await storage.getConversation(conversationId);
     if (!conversation || conversation.userId !== (req.user as any).id) {
@@ -679,6 +691,8 @@ No preamble, no explanation, just the suggestion.`;
     if ((req.user as any).id !== adminId) return res.status(403).json({ message: "Forbidden" });
     next();
   };
+
+  registerTrialRoutes(app, requireAuth, requireAdmin);
 
   app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     const [totalUsers, totalConversations, prayerMoments, recentConversations, personaStats, conversationPeriods, userPeriods] = await Promise.all([
@@ -962,7 +976,7 @@ No preamble, no explanation, just the suggestion.`;
     }
     const conversationId = Number(req.params.id);
     await storage.markConversationConverted(conversationId);
-    logger.info?.(`[agent] Conversation ${conversationId} marked converted via prayer detection`);
+    console.log(`[agent] Conversation ${conversationId} marked converted via prayer detection`);
     res.status(200).json({ ok: true });
   });
 
@@ -990,7 +1004,7 @@ No preamble, no explanation, just the suggestion.`;
   });
 
   // --- LiveKit Voice Agent ---
-  app.post("/api/livekit/token", requireAuth, async (req, res) => {
+  app.post("/api/livekit/token", requireAuth, requireActiveTrial, async (req, res) => {
     const { conversationId } = req.body;
     if (!conversationId) {
       return res.status(400).json({ message: "conversationId is required" });

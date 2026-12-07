@@ -24,6 +24,7 @@ import Privacy from "@/pages/Privacy";
 import Terms from "@/pages/Terms";
 import ForgotPassword from "@/pages/ForgotPassword";
 import ResetPassword from "@/pages/ResetPassword";
+import { TrialGate } from "@/components/TrialGate";
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { user, isLoading } = useAuth();
@@ -42,7 +43,12 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     return <Landing />;
   }
 
-  return <Component />;
+  return (
+    <>
+      <Component />
+      <TrialGate />
+    </>
+  );
 }
 
 function Router() {

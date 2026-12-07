@@ -1,4 +1,4 @@
-import { Heart, Sparkles, Briefcase, HeartCrack, Brain, type LucideIcon } from "lucide-react";
+import { Heart, Sparkles, Briefcase, HeartCrack, Brain, DoorOpen, Landmark, Moon, ScrollText, Church, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { personaInitial } from "@shared/personaDisplay";
 
@@ -9,6 +9,11 @@ const BUILT_IN: Record<string, { icon: LucideIcon; className: string }> = {
   "the professional":       { icon: Briefcase,  className: "bg-sky-100 text-sky-700" },
   "hurt by the church":     { icon: HeartCrack, className: "bg-amber-100 text-amber-700" },
   "the skeptical atheist":  { icon: Brain,      className: "bg-slate-200 text-slate-700" },
+  "the devout catholic":    { icon: Church,     className: "bg-red-100 text-red-700" },
+  "the jewish neighbor":    { icon: ScrollText, className: "bg-blue-100 text-blue-700" },
+  "the latter-day saint":   { icon: Landmark,   className: "bg-emerald-100 text-emerald-700" },
+  "the jehovah's witness":  { icon: DoorOpen,   className: "bg-orange-100 text-orange-700" },
+  "the devout muslim":      { icon: Moon,       className: "bg-teal-100 text-teal-700" },
 };
 
 const SIZES = {

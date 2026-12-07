@@ -1,3 +1,22 @@
+import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
+import { pool } from "./db";
+
+// Small app_settings helpers (kept here to avoid an import cycle with accountRoutes).
+async function settingIsSet(key: string): Promise<boolean> {
+  try {
+    const { rowCount } = await pool.query(`SELECT 1 FROM app_settings WHERE key = $1`, [key]);
+    return (rowCount ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+async function markSetting(key: string) {
+  await pool.query(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, 'true'::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [key],
+  );
+}
 import { users, personas, conversations, messages, feedbacks, userProgress, userTestimonials } from "@shared/schema";
 import type { User, UpsertUser, Persona, InsertPersona, Conversation, Message, Feedback, UserProgress, UserTestimonial } from "@shared/schema";
 import { db } from "./db";
@@ -32,6 +51,7 @@ export interface IStorage {
   getFeedback(conversationId: number): Promise<Feedback | undefined>;
 
   // Progress
+  addMissingWorldviewPersonas(userId: string): Promise<boolean>;
   upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, converted?: boolean): Promise<void>;
   getUserProgress(userId: string): Promise<UserProgress[]>;
 
@@ -158,8 +178,20 @@ export class DatabaseStorage implements IStorage {
     ];
 
     await db.insert(personas).values(
-      defaults.map((p) => ({ ...p, userId }))
+      [...defaults, ...WORLDVIEW_PERSONAS].map((p) => ({ ...p, userId }))
     );
+    await markSetting(`worldviews_added:${userId}`).catch(() => {});
+  }
+
+  /** Gives an existing account the worldview personas once (a deleted one isn't re-added later). */
+  async addMissingWorldviewPersonas(userId: string): Promise<boolean> {
+    const key = `worldviews_added:${userId}`;
+    if (await settingIsSet(key)) return false;
+    const existing = new Set((await this.listPersonas(userId)).map((p) => p.name.toLowerCase()));
+    const missing = WORLDVIEW_PERSONAS.filter((p) => !existing.has(p.name.toLowerCase()));
+    if (missing.length) await db.insert(personas).values(missing.map((p) => ({ ...p, userId })));
+    await markSetting(key);
+    return missing.length > 0;
   }
 
   async createConversation(userId: string, personaId: number, title: string): Promise<Conversation> {

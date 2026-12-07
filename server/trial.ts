@@ -1,0 +1,189 @@
+import type { Express, Request, Response, NextFunction } from "express";
+import { pool } from "./db";
+import { getSetting, setSetting } from "./accountRoutes";
+
+/**
+ * Free trial: every account gets TRIAL_DAYS of full access, no card needed.
+ * The clock starts at sign-up — or, for accounts that existed before the trial
+ * launched, on the day the trial launched. The owner (ADMIN_USER_ID) is never limited.
+ * The trial belongs to the signed-in account: there is no link or code that grants
+ * free access, and the feedback bonus can only be earned once, so access always ends.
+ */
+export const DEFAULT_TRIAL_DAYS = 14;
+/** Giving honest feedback (a completed survey, not a skip) adds this many days — once per account. */
+export const FEEDBACK_BONUS_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type TrialConfig = { launchedAt: string; days: number };
+
+async function trialConfig(): Promise<TrialConfig> {
+  const existing = await getSetting<TrialConfig | null>("trial", null);
+  if (existing?.launchedAt) return { ...existing, days: existing.days ?? DEFAULT_TRIAL_DAYS };
+  const fresh = { launchedAt: new Date().toISOString(), days: DEFAULT_TRIAL_DAYS };
+  await setSetting("trial", fresh);
+  return fresh;
+}
+
+export async function runTrialMigrations() {
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS trial_surveys (
+        id SERIAL PRIMARY KEY,
+        user_id VARCHAR NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        enjoyment INTEGER,
+        helpfulness INTEGER,
+        recommend INTEGER,
+        liked_most TEXT,
+        improve TEXT,
+        skipped BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    await trialConfig();
+    console.log("[db] Migration: trial_surveys ready");
+  } catch (err: any) {
+    console.error("[db] Trial migration warning (non-fatal):", err?.message);
+  }
+}
+
+function isOwner(userId: string) {
+  return !!process.env.ADMIN_USER_ID && userId === process.env.ADMIN_USER_ID;
+}
+
+async function hasGivenFeedback(userId: string): Promise<boolean> {
+  const { rowCount } = await pool.query(
+    `SELECT 1 FROM trial_surveys WHERE user_id = $1 AND skipped = FALSE LIMIT 1`,
+    [userId],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+export async function getTrialStatus(user: { id: string; createdAt?: Date | string | null }) {
+  const cfg = await trialConfig();
+  const launched = new Date(cfg.launchedAt).getTime();
+  const created = user.createdAt ? new Date(user.createdAt).getTime() : Date.now();
+  const startsAt = Math.max(launched, created);
+  const feedbackBonus = await hasGivenFeedback(user.id);
+  const endsAt = startsAt + (cfg.days + (feedbackBonus ? FEEDBACK_BONUS_DAYS : 0)) * DAY_MS;
+  const owner = isOwner(user.id);
+  const msLeft = endsAt - Date.now();
+  return {
+    days: cfg.days,
+    endsAt: new Date(endsAt).toISOString(),
+    daysLeft: Math.max(0, Math.ceil(msLeft / DAY_MS)),
+    ended: !owner && msLeft <= 0,
+    exempt: owner,
+    feedbackBonusEarned: feedbackBonus,
+    feedbackBonusDays: FEEDBACK_BONUS_DAYS,
+  };
+}
+
+export const TRIAL_ENDED_MESSAGE =
+  "Your free trial of GraceTalk has ended. Thank you so much for trying it! Subscriptions are coming soon.";
+
+/** Blocks starting or continuing practice once the free trial has ended. */
+export async function requireActiveTrial(req: Request, res: Response, next: NextFunction) {
+  try {
+    const user = req.user as any;
+    if (!user) return next();
+    const status = await getTrialStatus(user);
+    if (status.ended) {
+      return res.status(402).json({ message: TRIAL_ENDED_MESSAGE, trialEnded: true });
+    }
+  } catch (err) {
+    console.error("trial check failed (allowing):", err);
+  }
+  next();
+}
+
+async function completedPracticeCount(userId: string): Promise<number> {
+  const { rows } = await pool.query(
+    `SELECT COUNT(DISTINCT f.conversation_id)::int AS n
+       FROM feedbacks f JOIN conversations c ON c.id = f.conversation_id
+      WHERE c.user_id = $1`,
+    [userId],
+  );
+  return rows[0]?.n ?? 0;
+}
+
+const SURVEY_AFTER_PRACTICES = 2;
+
+function clampRating(v: unknown, min: number, max: number): number | null {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= min && n <= max ? n : null;
+}
+
+function cleanText(v: unknown): string | null {
+  const s = String(v ?? "").trim().slice(0, 2000);
+  return s || null;
+}
+
+export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin: any) {
+  app.get("/api/trial/status", requireAuth, async (req, res) => {
+    const user = req.user as any;
+    const [status, practices, answered] = await Promise.all([
+      getTrialStatus(user),
+      completedPracticeCount(user.id),
+      pool.query(`SELECT 1 FROM trial_surveys WHERE user_id = $1 LIMIT 1`, [user.id]),
+    ]);
+    res.json({
+      ...status,
+      practices,
+      // Ask once after a couple of practices; if they skipped, offer it again when the
+      // trial ends so they can still earn the feedback bonus.
+      surveyDue:
+        !status.exempt && !status.feedbackBonusEarned &&
+        (((answered.rowCount ?? 0) === 0 && practices >= SURVEY_AFTER_PRACTICES) || status.ended),
+    });
+  });
+
+  app.post("/api/trial/survey", requireAuth, async (req, res) => {
+    const user = req.user as any;
+    const b = req.body ?? {};
+    const skipped = b.skipped === true;
+    const prior = await pool.query(`SELECT skipped FROM trial_surveys WHERE user_id = $1`, [user.id]);
+    if (prior.rows.some((r: any) => r.skipped === false)) {
+      return res.status(409).json({ message: "Thanks — you've already shared your feedback." });
+    }
+    if (skipped && prior.rowCount) return res.status(201).json({ ok: true });
+    const ratings = [clampRating(b.enjoyment, 1, 5), clampRating(b.helpfulness, 1, 5), clampRating(b.recommend, 0, 10)];
+    if (!skipped && ratings.some((r) => r === null)) {
+      return res.status(400).json({ message: "Please answer the three rating questions." });
+    }
+    if (!skipped) await pool.query(`DELETE FROM trial_surveys WHERE user_id = $1 AND skipped = TRUE`, [user.id]);
+    await pool.query(
+      `INSERT INTO trial_surveys (user_id, enjoyment, helpfulness, recommend, liked_most, improve, skipped)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        user.id,
+        skipped ? null : ratings[0],
+        skipped ? null : ratings[1],
+        skipped ? null : ratings[2],
+        skipped ? null : cleanText(b.likedMost),
+        skipped ? null : cleanText(b.improve),
+        skipped,
+      ],
+    );
+    res.status(201).json({ ok: true, bonusDays: skipped ? 0 : FEEDBACK_BONUS_DAYS });
+  });
+
+  app.get("/api/admin/trial-surveys", requireAdmin, async (_req, res) => {
+    const { rows } = await pool.query(
+      `SELECT s.id, s.enjoyment, s.helpfulness, s.recommend, s.liked_most AS "likedMost", s.improve,
+              s.created_at AS "createdAt", u.first_name AS "firstName", u.last_name AS "lastName", u.email
+         FROM trial_surveys s JOIN users u ON u.id = s.user_id
+        WHERE s.skipped = FALSE
+        ORDER BY s.created_at DESC`,
+    );
+    const skipped = await pool.query(`SELECT COUNT(*)::int AS n FROM trial_surveys WHERE skipped = TRUE`);
+    const avg = (key: "enjoyment" | "helpfulness" | "recommend") => {
+      const vals = rows.map((r: any) => r[key]).filter((v: any) => typeof v === "number");
+      return vals.length ? Math.round((vals.reduce((a: number, b: number) => a + b, 0) / vals.length) * 10) / 10 : null;
+    };
+    res.json({
+      responses: rows,
+      skippedCount: skipped.rows[0]?.n ?? 0,
+      averages: { enjoyment: avg("enjoyment"), helpfulness: avg("helpfulness"), recommend: avg("recommend") },
+    });
+  });
+}
