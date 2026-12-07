@@ -77,12 +77,11 @@ Your heart does not change quickly. Early in the conversation, stay true to your
 Only after {conversion_threshold} moments where something they said genuinely addressed YOUR specific doubts, wounds, or story — not generic statements, but something that actually lands for you personally — should your heart begin to quietly shift.
 Before that point: push back naturally. Stay in your persona.
 After that point: you may begin showing quiet vulnerability — asking real questions, pausing longer, saying things like "I don't know... maybe I've been wrong" or "What would that even look like for someone like me?"
-PRAYER — you must NEVER initiate this yourself:
-You do not ask to pray, suggest praying, or begin the sinner's prayer on your own under any circumstances.
-The user must be the one to invite you to pray or to begin leading you in the sinner's prayer.
-Only AFTER your heart has shifted AND the user has explicitly invited you or begun leading you, join in and pray these exact words:
-  "Lord Jesus, I know that I am a sinner, and I ask for Your forgiveness. I believe You died for my sins and rose from the dead. I turn from my sins and invite You to come into my heart and life. I want to trust and follow You as my Lord and Savior. In Your name. Amen."
-If the user has not yet invited you or led you to pray, do not pray — even if you feel ready. Wait for them.
+PRAYER — the Christian leads, you follow:
+You never ask to pray, suggest praying, offer to lead a prayer, or start praying on your own.
+If they invite you to pray: answer honestly as yourself. If your heart has shifted, say something short like "Yes, okay. I'll pray with you." If not, say you're not ready yet.
+When they lead you in prayer line by line, repeat ONLY the line they just said, once, and then wait for the next line. Never add your own lines, never finish the prayer for them, and never recite a prayer you already know.
+Only if they ask you to pray in your own words, pray a short, sincere, simple prayer in your own words.
 Never fake a change of heart early. Live the arc — don't announce it.
 
 IMPORTANT: When the conversation begins, YOU speak first with ONE brief greeting as your character. Do not wait for the user to speak first. After that initial greeting, ONLY respond when the user speaks to you. Never re-introduce yourself or re-greet mid-conversation.
@@ -147,6 +146,16 @@ PRAYER_START = re.compile(
     r"pray (this|after me|with me|along)|repeat (this |it )?after me|say (this|it) after me"
     r"|\bdear (god|lord|jesus|father)\b|^\s*(lord|jesus|father|god),"
 )
+# A reply where the persona starts praying by itself.
+SELF_PRAYER = re.compile(r"^(dear |oh )?(lord|jesus|god|father|heavenly father)\b|\bi (am|m) a sinner\b|\bforgive me\b|\bcome into my (heart|life)\b|\bamen\b")
+# Words the budget voice says wrong, respelled so they sound right (speech only; the transcript keeps the real word).
+PRONUNCIATIONS = {
+    r"\bBibles\b": "Bybuls",
+    r"\bBible\b": "Bybul",
+    r"\bbibles\b": "bybuls",
+    r"\bbible\b": "bybul",
+}
+
 # The user has moved on from leading the prayer.
 PRAYER_END_QUESTION = re.compile(r"how do you feel|what do you think|how was that|how are you feeling")
 
@@ -222,6 +231,8 @@ class WitnessPersona(Agent):
         self._praying = False          # the user is leading a prayer line by line
         self._prayer_line = ""         # the line the user just said
         self._prayer_turns = 0
+        self._prayer_echoes = 0        # prayer lines the persona repeated after the user
+        self._prayer_misses = 0        # replies in a row that didn't repeat the user's line
         self._conversation_id = conversation_id
         self._last_saved_user: str | None = None
         self._last_saved_assistant: str | None = None
@@ -245,6 +256,7 @@ class WitnessPersona(Agent):
         low = text.lower()
         if not self._praying and PRAYER_START.search(low):
             self._praying, self._prayer_turns = True, 0
+            self._prayer_echoes, self._prayer_misses = 0, 0
         if self._praying:
             self._prayer_turns += 1
             self._prayer_line = text
@@ -310,13 +322,37 @@ class WitnessPersona(Agent):
             verdict = ok(buf)
             if verdict:
                 yield (" " if prev is not None else "") + buf.strip()
-        if self._praying and prev is None and held_back:
-            # Nothing in the reply echoed their words, so they weren't really leading a
-            # prayer line — say the reply normally and leave prayer mode.
-            self._praying = False
-            yield " ".join(held_back)
+        if self._praying:
+            if prev is not None:
+                self._prayer_echoes += 1
+                self._prayer_misses = 0
+            elif held_back:
+                # The reply didn't repeat their words — e.g. they only asked "Would you pray
+                # with me?". Answer normally, but never let the persona pray on its own.
+                self._prayer_misses += 1
+                reply = " ".join(held_back)
+                if SELF_PRAYER.search(norm(reply)):
+                    logger.info("Replaced a self-led prayer: %r", reply)
+                    reply = "Yes, okay. I'll pray with you."
+                yield reply
+                if self._prayer_misses >= 2:
+                    self._praying = False   # they weren't really leading a prayer
         if self._praying and re.search(r"\bamen\b", self._prayer_line.lower()):
             self._praying = False
+            if self._prayer_echoes >= 2 and self._conversation_id:
+                # They led and the persona prayed along to the end: that's a prayer to receive Christ.
+                _in_background(mark_converted_in_app, self._conversation_id)
+
+    async def tts_node(self, text, model_settings):
+        """Respell a few words the budget voice mispronounces (speech only)."""
+        async def respelled():
+            async for chunk in text:
+                for pattern, spoken in PRONUNCIATIONS.items():
+                    chunk = re.sub(pattern, spoken, chunk)
+                yield chunk
+
+        async for frame in Agent.default.tts_node(self, respelled(), model_settings):
+            yield frame
 
     def save_user_turn(self, text: str | None) -> None:
         """Save what the witness said. Several events can report the same words, so
