@@ -66,12 +66,21 @@ export default function FeedbackPage() {
   const score: number | null = (feedback as any).score ?? null;
   const converted: boolean = (feedback as any).converted ?? false;
   const scoreBreakdown: string = (feedback as any).scoreBreakdown ?? "";
+  // YouTube search links for each improvement point (as before Part A).
   const youtubeSearches: Record<string, string> = (feedback as any).youtubeSearches ?? {};
+  const ytLinks: Array<{ label: string; url: string }> = [
+    ...Object.entries(youtubeSearches).map(([label, query]) => ({
+      label,
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+    })),
+    // Feedback saved during the short-lived "approved videos" test still shows its links.
+    ...(((feedback as any).videos ?? []) as Array<{ title: string; url: string }>).map((v) => ({ label: v.title, url: v.url })),
+  ];
   const kudos: { invitedToChurch?: boolean; offeredBible?: boolean } = (feedback as any).kudos ?? {};
-  const ytEntries = Object.entries(youtubeSearches);
 
   // Level unlock logic
   const personaDifficulty = (persona?.difficulty ?? 3) as 1 | 2 | 3 | 4 | 5;
+  // Next level unlocks with a faithful-witness score of 7+ (conversion not required).
   const passed = score !== null && score >= 7;
   const nextLevel = Math.min(5, personaDifficulty + 1) as 1 | 2 | 3 | 4 | 5;
   const nextLevelConfig = DIFFICULTY_CONFIG[nextLevel];
@@ -223,18 +232,13 @@ export default function FeedbackPage() {
                   <div className="prose prose-sm prose-orange max-w-none">
                      <ReactMarkdown>{feedback.improvements}</ReactMarkdown>
                   </div>
-                  {ytEntries.length > 0 && (
+                  {ytLinks.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {ytEntries.map(([label, query]) => (
-                        <a
-                          key={label}
-                          href={`https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
+                      {ytLinks.map((v) => (
+                        <a key={v.url} href={v.url} target="_blank" rel="noopener noreferrer">
                           <Button variant="outline" size="sm" className="gap-1.5 text-red-600 border-red-200 hover:bg-red-50 text-xs">
                             <Youtube className="w-3.5 h-3.5" />
-                            {label}
+                            {v.label}
                           </Button>
                         </a>
                       ))}

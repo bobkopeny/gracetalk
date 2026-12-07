@@ -20,6 +20,11 @@ import MyStats from "@/pages/MyStats";
 import AdminDashboard from "@/pages/AdminDashboard";
 import TranscriptPage from "@/pages/TranscriptPage";
 import NotFound from "@/pages/not-found";
+import Privacy from "@/pages/Privacy";
+import Terms from "@/pages/Terms";
+import ForgotPassword from "@/pages/ForgotPassword";
+import ResetPassword from "@/pages/ResetPassword";
+import { TrialGate } from "@/components/TrialGate";
 
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
   const { user, isLoading } = useAuth();
@@ -38,7 +43,12 @@ function ProtectedRoute({ component: Component }: { component: React.ComponentTy
     return <Landing />;
   }
 
-  return <Component />;
+  return (
+    <>
+      <Component />
+      <TrialGate />
+    </>
+  );
 }
 
 function Router() {
@@ -47,6 +57,10 @@ function Router() {
       <Route path="/" component={Landing} />
       <Route path="/login" component={Login} />
       <Route path="/register" component={Register} />
+      <Route path="/privacy" component={Privacy} />
+      <Route path="/terms" component={Terms} />
+      <Route path="/forgot-password" component={ForgotPassword} />
+      <Route path="/reset-password" component={ResetPassword} />
       <Route path="/demo/:personaId" component={GuestChat} />
       <Route path="/dashboard">
         <ProtectedRoute component={Dashboard} />

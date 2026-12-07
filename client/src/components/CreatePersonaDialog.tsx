@@ -137,6 +137,9 @@ export function CreatePersonaDialog() {
                       {...field}
                     />
                   </FormControl>
+                  <p className="text-xs text-muted-foreground">
+                    Please don't include private details such as full names, addresses or health information about real people.
+                  </p>
                   <FormMessage />
                 </FormItem>
               )}

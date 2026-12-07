@@ -3,6 +3,8 @@ import { useAuth } from "@/hooks/use-auth";
 import { LogOut, Users, LayoutDashboard, Shield, BookOpen, GraduationCap, BarChart2, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { AccountMenu } from "@/components/AccountMenu";
+import { Menu } from "lucide-react";
 
 export function Navigation() {
   const [location] = useLocation();
@@ -59,10 +61,14 @@ export function Navigation() {
             <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
           </div>
         </div>
-        <Button variant="outline" className="w-full justify-start gap-3" onClick={() => logout()}>
-          <LogOut className="w-4 h-4" />
-          Sign Out
-        </Button>
+        <AccountMenu
+          trigger={
+            <Button variant="outline" className="w-full justify-start gap-3">
+              <Menu className="w-4 h-4" />
+              Account &amp; Sign Out
+            </Button>
+          }
+        />
       </div>
     </nav>
   );
@@ -77,9 +83,7 @@ export function MobileHeader() {
         <Shield className="w-6 h-6 text-primary" />
         <span className="font-display font-bold text-lg text-primary">GraceTalk</span>
       </div>
-      <Button size="sm" variant="ghost" onClick={() => logout()}>
-        <LogOut className="w-4 h-4" />
-      </Button>
+      <AccountMenu />
     </div>
   );
 }

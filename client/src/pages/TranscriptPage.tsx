@@ -1,3 +1,4 @@
+import { PersonaAvatar } from "@/components/PersonaAvatar";
 import { useParams, Link } from "wouter";
 import { useConversation } from "@/hooks/use-conversations";
 import { usePersona } from "@/hooks/use-personas";
@@ -65,9 +66,7 @@ export default function TranscriptPage() {
                       className={cn("flex", msg.role === "user" ? "justify-end" : "justify-start")}
                     >
                       {msg.role !== "user" && (
-                        <div className="w-7 h-7 rounded-full bg-primary/10 text-primary font-bold text-xs flex items-center justify-center shrink-0 mr-2 mt-1">
-                          {persona?.name?.[0] ?? "A"}
-                        </div>
+                        <PersonaAvatar name={persona?.name} size="sm" className="w-7 h-7 mr-2 mt-1" />
                       )}
                       <div
                         className={cn(

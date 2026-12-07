@@ -1,3 +1,22 @@
+import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
+import { pool } from "./db";
+
+// Small app_settings helpers (kept here to avoid an import cycle with accountRoutes).
+async function settingIsSet(key: string): Promise<boolean> {
+  try {
+    const { rowCount } = await pool.query(`SELECT 1 FROM app_settings WHERE key = $1`, [key]);
+    return (rowCount ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+async function markSetting(key: string) {
+  await pool.query(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, 'true'::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [key],
+  );
+}
 import { users, personas, conversations, messages, feedbacks, userProgress, userTestimonials } from "@shared/schema";
 import type { User, UpsertUser, Persona, InsertPersona, Conversation, Message, Feedback, UserProgress, UserTestimonial } from "@shared/schema";
 import { db } from "./db";
@@ -32,7 +51,8 @@ export interface IStorage {
   getFeedback(conversationId: number): Promise<Feedback | undefined>;
 
   // Progress
-  upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number): Promise<void>;
+  addMissingWorldviewPersonas(userId: string): Promise<boolean>;
+  upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, converted?: boolean): Promise<void>;
   getUserProgress(userId: string): Promise<UserProgress[]>;
 
   // Cross-conversation memory
@@ -158,8 +178,20 @@ export class DatabaseStorage implements IStorage {
     ];
 
     await db.insert(personas).values(
-      defaults.map((p) => ({ ...p, userId }))
+      [...defaults, ...WORLDVIEW_PERSONAS].map((p) => ({ ...p, userId }))
     );
+    await markSetting(`worldviews_added:${userId}`).catch(() => {});
+  }
+
+  /** Gives an existing account the worldview personas once (a deleted one isn't re-added later). */
+  async addMissingWorldviewPersonas(userId: string): Promise<boolean> {
+    const key = `worldviews_added:${userId}`;
+    if (await settingIsSet(key)) return false;
+    const existing = new Set((await this.listPersonas(userId)).map((p) => p.name.toLowerCase()));
+    const missing = WORLDVIEW_PERSONAS.filter((p) => !existing.has(p.name.toLowerCase()));
+    if (missing.length) await db.insert(personas).values(missing.map((p) => ({ ...p, userId })));
+    await markSetting(key);
+    return missing.length > 0;
   }
 
   async createConversation(userId: string, personaId: number, title: string): Promise<Conversation> {
@@ -238,15 +270,18 @@ export class DatabaseStorage implements IStorage {
     return feedback;
   }
 
-  async upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number): Promise<void> {
+  async upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, _converted = false): Promise<void> {
+    // Passing (which unlocks the next level) needs a faithful-witness score of 7+.
+    // A conversion is not required: the witness plants seeds and trusts God with the results.
+    const passedNow = score >= 7;
     await db
       .insert(userProgress)
-      .values({ userId, personaId, bestScore: score, passed: score >= 7, attempts: 1, lastMoodIndex: lastMoodIndex ?? null })
+      .values({ userId, personaId, bestScore: score, passed: passedNow, attempts: 1, lastMoodIndex: lastMoodIndex ?? null })
       .onConflictDoUpdate({
         target: [userProgress.userId, userProgress.personaId],
         set: {
           bestScore: sql`GREATEST(user_progress.best_score, ${score})`,
-          passed: sql`user_progress.passed OR ${score >= 7}`,
+          passed: sql`user_progress.passed OR ${passedNow}`,
           attempts: sql`user_progress.attempts + 1`,
           lastMoodIndex: lastMoodIndex ?? null,
           updatedAt: new Date(),

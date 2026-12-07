@@ -15,7 +15,9 @@ import asyncio
 import json
 import logging
 import os
+import re
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -27,6 +29,8 @@ from livekit.agents import (
     cli,
 )
 from livekit.agents import llm as agent_llm
+from livekit.agents import tokenize
+from livekit.agents import tts as agent_tts
 from livekit.plugins import xai
 
 load_dotenv()
@@ -43,7 +47,12 @@ Let this subtly shape your tone and openness for this conversation — but do no
 Your goal is to have a natural conversation with a Christian who is witnessing to you.
 React authentically according to your persona's beliefs and background.
 Do not break character.
-Keep your responses conversational, concise, and natural for a voice conversation (1–3 sentences).
+HOW TO TALK — sound like a real person on a phone call, not an assistant:
+- Usually reply in 1 to 3 short sentences.
+- Often ask a question back, so it feels like a two-way conversation.
+- Never use assistant phrases like "feel free to let me know", "If there's anything else you'd like to discuss", "I'm here to help", "Great question" or "Thanks for sharing".
+- Don't repeat back or summarize what the other person just said. Just respond to it.
+- Use plain, everyday words and contractions.
 Do not use markdown, bullet points, or lists in your responses.
 Do not use profanity, swearing, or crude language under any circumstances — regardless of your persona's background.
 
@@ -68,15 +77,16 @@ Your heart does not change quickly. Early in the conversation, stay true to your
 Only after {conversion_threshold} moments where something they said genuinely addressed YOUR specific doubts, wounds, or story — not generic statements, but something that actually lands for you personally — should your heart begin to quietly shift.
 Before that point: push back naturally. Stay in your persona.
 After that point: you may begin showing quiet vulnerability — asking real questions, pausing longer, saying things like "I don't know... maybe I've been wrong" or "What would that even look like for someone like me?"
-PRAYER — you must NEVER initiate this yourself:
-You do not ask to pray, suggest praying, or begin the sinner's prayer on your own under any circumstances.
-The user must be the one to invite you to pray or to begin leading you in the sinner's prayer.
-Only AFTER your heart has shifted AND the user has explicitly invited you or begun leading you, join in and pray these exact words:
-  "Lord Jesus, I know that I am a sinner, and I ask for Your forgiveness. I believe You died for my sins and rose from the dead. I turn from my sins and invite You to come into my heart and life. I want to trust and follow You as my Lord and Savior. In Your name. Amen."
-If the user has not yet invited you or led you to pray, do not pray — even if you feel ready. Wait for them.
+PRAYER — the Christian leads, you follow:
+You never ask to pray, suggest praying, offer to lead a prayer, or start praying on your own.
+If they invite you to pray: answer honestly as yourself. If your heart has shifted, say something short like "Yes, okay. I'll pray with you." If not, say you're not ready yet.
+When they lead you in prayer line by line, repeat ONLY the line they just said, once, and then wait for the next line. Never add your own lines, never finish the prayer for them, and never recite a prayer you already know.
+Only if they ask you to pray in your own words, pray a short, sincere, simple prayer in your own words.
 Never fake a change of heart early. Live the arc — don't announce it.
 
-IMPORTANT: When the conversation begins, YOU speak first with ONE brief greeting as your character. Do not wait for the user to speak first. After that initial greeting, ONLY respond when the user speaks to you. Never re-introduce yourself or re-greet mid-conversation."""
+IMPORTANT: When the conversation begins, YOU speak first with ONE brief greeting as your character. Do not wait for the user to speak first. After that initial greeting, ONLY respond when the user speaks to you. Never re-introduce yourself or re-greet mid-conversation.
+If the person asks you to repeat a prayer or words after them, say each line exactly once, in your own voice, then stop and wait for the next line. Never say the same sentence twice in a row.
+"""
 
 
 PRAYER_PHRASES = [
@@ -119,6 +129,69 @@ def save_message_to_app(conversation_id: int, role: str, content: str) -> None:
                 import time; time.sleep(1)
 
 
+ROLE_REMINDER = (
+    "Remember: you are {name}, the person being talked to — not the Christian. Never offer to pray "
+    "for or with them, never offer to lead a prayer, and never explain the gospel or quote Scripture "
+    "to persuade them. Only pray if they lead you, repeating each line once. Reply as {name} only, "
+    "in 1 to 3 short sentences."
+)
+
+PRAYER_REMINDER = (
+    "The person is leading you in prayer, one line at a time. Reply with ONLY the words of the line "
+    "they just gave you, said once in your own voice. Do not add thanks, feelings, questions or anything "
+    "else, and do not finish the prayer yourself. Wait for their next line."
+)
+# The user starts leading a prayer.
+PRAYER_START = re.compile(
+    r"pray (this|after me|with me|along)|repeat (this |it )?after me|say (this|it) after me"
+    r"|\bdear (god|lord|jesus|father)\b|^\s*(lord|jesus|father|god),"
+)
+# A reply where the persona starts praying by itself.
+SELF_PRAYER = re.compile(r"^(dear |oh )?(lord|jesus|god|father|heavenly father)\b|\bi (am|m) a sinner\b|\bforgive me\b|\bcome into my (heart|life)\b|\bamen\b")
+# Words the budget voice says wrong, respelled so they sound right (speech only; the transcript keeps the real word).
+PRONUNCIATIONS = {
+    r"\bBibles\b": "Bybuls",
+    r"\bBible\b": "Bybul",
+    r"\bbibles\b": "bybuls",
+    r"\bbible\b": "bybul",
+}
+
+# The user has moved on from leading the prayer.
+PRAYER_END_QUESTION = re.compile(r"how do you feel|what do you think|how was that|how are you feeling")
+
+# --- Voice cost controls -------------------------------------------------------------
+DEFAULT_MAX_CALL_SECONDS = 15 * 60   # longest a single voice conversation may run
+WRAP_UP_WARNING_SECONDS = 2 * 60     # persona mentions time is short this long before the end
+IDLE_CHECK_SECONDS = 45              # no one has spoken this long -> "Are you still there?"
+IDLE_HANGUP_SECONDS = 20             # still silent after asking -> say goodbye and hang up
+
+
+def report_voice_usage(conversation_id: int | None, room_name: str, seconds: int) -> None:
+    """Tell the app how long this call lasted (counts toward the trial's voice minutes)."""
+    try:
+        _call_app("/api/agent/voice-usage", {"conversationId": conversation_id, "roomName": room_name, "seconds": seconds})
+        logger.info("Reported voice usage: room=%s seconds=%d", room_name, seconds)
+    except Exception as exc:
+        logger.warning("Failed to report voice usage: %s", exc)
+
+
+def end_room_in_app(room_name: str) -> None:
+    """Ask the app to close the call for everyone (the user's screen then shows feedback)."""
+    try:
+        _call_app("/api/agent/rooms/end", {"roomName": room_name})
+    except Exception as exc:
+        logger.warning("Failed to end room: %s", exc)
+
+
+# Saves run on one background thread: the network calls no longer freeze the voice
+# conversation, and one worker keeps the messages in the order they were spoken.
+_SAVE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gracetalk-save")
+
+
+def _in_background(fn, *args) -> None:
+    _SAVE_POOL.submit(fn, *args)
+
+
 def mark_converted_in_app(conversation_id: int) -> None:
     """Tell the app the persona prayed the sinner's prayer — mark as converted immediately."""
     try:
@@ -154,19 +227,145 @@ class WitnessPersona(Agent):
             kwargs["chat_ctx"] = chat_ctx
         super().__init__(**kwargs)
         self._persona_name = persona_name
+        self._character_name = character_name
+        self._praying = False          # the user is leading a prayer line by line
+        self._prayer_line = ""         # the line the user just said
+        self._prayer_turns = 0
+        self._prayer_echoes = 0        # prayer lines the persona repeated after the user
+        self._prayer_misses = 0        # replies in a row that didn't repeat the user's line
         self._conversation_id = conversation_id
         self._last_saved_user: str | None = None
         self._last_saved_assistant: str | None = None
+        self._recent_user_texts: list[str] = []
         logger.info("WitnessPersona created: %s (conv=%s)", persona_name, conversation_id)
 
     async def on_user_turn_completed(
         self, turn_ctx: agent_llm.ChatContext, new_message: agent_llm.ChatMessage
     ) -> None:
-        """Called after the user finishes speaking — save their transcript."""
-        text = new_message.text_content
-        logger.info("on_user_turn_completed: conv=%s text=%r", self._conversation_id, text)
-        if self._conversation_id and text:
-            save_message_to_app(self._conversation_id, "user", text)
+        """Called after the user finishes speaking (not fired by every model) — save it,
+        and remind the model of its role so it never slips into acting like the Christian."""
+        text = new_message.text_content or ""
+        self.save_user_turn(text)
+        self._update_prayer_state(text)
+        if self._praying:
+            turn_ctx.add_message(role="system", content=PRAYER_REMINDER)
+        else:
+            turn_ctx.add_message(role="system", content=ROLE_REMINDER.format(name=self._character_name))
+
+    def _update_prayer_state(self, text: str) -> None:
+        low = text.lower()
+        if not self._praying and PRAYER_START.search(low):
+            self._praying, self._prayer_turns = True, 0
+            self._prayer_echoes, self._prayer_misses = 0, 0
+        if self._praying:
+            self._prayer_turns += 1
+            self._prayer_line = text
+            if PRAYER_END_QUESTION.search(low) or self._prayer_turns > 12:
+                self._praying = False
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """Pass replies through sentence by sentence, with two safety checks:
+        - drop any sentence where the persona acts like the Christian (offering to pray
+          with/for the person or to lead a prayer) — that's the user's job;
+        - stop the reply if the model starts saying the same sentence again (it can loop
+          on "repeat after me" prayers)."""
+        prev: str | None = None
+        buf = ""
+        held_back: list[str] = []
+
+        def norm(t: str) -> str:
+            return " ".join(re.sub(r"[^a-z0-9 ]", " ", t.lower()).split())
+
+        def ok(sentence: str) -> bool | None:
+            """True = say it, False = skip it, None = stop the reply."""
+            n = norm(sentence)
+            if not n:
+                return False
+            if prev is not None and n == norm(prev):
+                logger.info("Stopped a repeating reply: %r", sentence)
+                return None
+            if WITNESS_ROLE_PATTERN.search(n):
+                logger.info("Dropped an out-of-role sentence: %r", sentence)
+                return False
+            if self._praying and not echoes(n, norm(self._prayer_line)):
+                # Being led in prayer: say only the line they gave, nothing extra.
+                logger.info("Dropped an extra sentence during prayer: %r", sentence)
+                held_back.append(sentence.strip())
+                return False
+            return True
+
+        def echoes(sentence_n: str, line_n: str) -> bool:
+            words = sentence_n.split()
+            line_words = set(line_n.split())
+            if not words:
+                return False
+            return sum(w in line_words for w in words) / len(words) >= 0.6
+
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            text = chunk if isinstance(chunk, str) else getattr(getattr(chunk, "delta", None), "content", None)
+            if not isinstance(text, str) or not text:
+                yield chunk
+                continue
+            buf += text
+            while True:
+                m = SENTENCE_END.search(buf)
+                if not m:
+                    break
+                sentence, buf = buf[: m.end()], buf[m.end():]
+                verdict = ok(sentence)
+                if verdict is None:
+                    return
+                if verdict:
+                    yield (" " if prev is not None else "") + sentence.strip()
+                    prev = sentence
+        if buf.strip():
+            verdict = ok(buf)
+            if verdict:
+                yield (" " if prev is not None else "") + buf.strip()
+        if self._praying:
+            if prev is not None:
+                self._prayer_echoes += 1
+                self._prayer_misses = 0
+            elif held_back:
+                # The reply didn't repeat their words — e.g. they only asked "Would you pray
+                # with me?". Answer normally, but never let the persona pray on its own.
+                self._prayer_misses += 1
+                reply = " ".join(held_back)
+                if SELF_PRAYER.search(norm(reply)):
+                    logger.info("Replaced a self-led prayer: %r", reply)
+                    reply = "Yes, okay. I'll pray with you."
+                yield reply
+                if self._prayer_misses >= 2:
+                    self._praying = False   # they weren't really leading a prayer
+        if self._praying and re.search(r"\bamen\b", self._prayer_line.lower()):
+            self._praying = False
+            if self._prayer_echoes >= 2 and self._conversation_id:
+                # They led and the persona prayed along to the end: that's a prayer to receive Christ.
+                _in_background(mark_converted_in_app, self._conversation_id)
+
+    async def tts_node(self, text, model_settings):
+        """Respell a few words the budget voice mispronounces (speech only)."""
+        async def respelled():
+            async for chunk in text:
+                for pattern, spoken in PRONUNCIATIONS.items():
+                    chunk = re.sub(pattern, spoken, chunk)
+                yield chunk
+
+        async for frame in Agent.default.tts_node(self, respelled(), model_settings):
+            yield frame
+
+    def save_user_turn(self, text: str | None) -> None:
+        """Save what the witness said. Several events can report the same words, so
+        each finished sentence is saved once."""
+        text = (text or "").strip()
+        if not self._conversation_id or not text:
+            return
+        key = " ".join(text.lower().split())
+        if key in self._recent_user_texts:
+            return
+        self._recent_user_texts = (self._recent_user_texts + [key])[-5:]
+        logger.info("user turn saved: conv=%s text=%r", self._conversation_id, text)
+        _in_background(save_message_to_app, self._conversation_id, "user", text)
         self._last_saved_user = text
 
     # NOTE: there is no `on_agent_turn_completed` hook on Agent as of livekit-agents 1.8 —
@@ -177,13 +376,57 @@ class WitnessPersona(Agent):
         """Save the agent's spoken text and check for the sinner's prayer."""
         logger.info("assistant turn added: conv=%s text=%r", self._conversation_id, text)
         if self._conversation_id and text:
-            save_message_to_app(self._conversation_id, "assistant", text)
+            _in_background(save_message_to_app, self._conversation_id, "assistant", text)
             # Detect the sinner's prayer and mark conversion immediately —
             # don't wait for the client-side feedback generation to catch it.
             lower = text.lower()
             if any(phrase in lower for phrase in PRAYER_PHRASES):
-                mark_converted_in_app(self._conversation_id)
+                _in_background(mark_converted_in_app, self._conversation_id)
         self._last_saved_assistant = text
+
+
+# --- Voice engines -----------------------------------------------------------------------
+# "realtime": xAI's all-in-one speech-to-speech voice (most natural, about $0.08/min).
+# "budget":   three cheaper steps — xAI speech-to-text, Grok text replies, xAI text-to-speech
+#             (about $0.01/min). Replies start a little later and interrupting is less smooth.
+BUDGET_TTS_VOICES = {
+    # Persona voice (realtime name) -> closest xAI text-to-speech voice
+    "aria": "ara", "ara": "ara", "eve": "eve", "leo": "leo", "rex": "rex", "sal": "sal",
+    "orion": "orion", "cove": "luna", "aurora": "celeste", "vale": "atlas",
+}
+SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s|[A-Z]|$)|\n+")
+# Things only the Christian (the user) does — the persona must never offer them.
+WITNESS_ROLE_PATTERN = re.compile(
+    r"\b(would you like|do you want|want) me to (pray|lead)"
+    r"|\bi (could|can|will|ll|would like to|d like to|d love to) (lead you|pray with you|pray for you)"
+    r"|\blet me (pray|lead)"
+    r"|\b(shall|can|should) we pray together"
+    r"|\bpray (this|the|a) (simple )?prayer (after|with) me"
+    r"|\brepeat after me"
+)
+BUDGET_LLM_MODEL = os.environ.get("BUDGET_LLM_MODEL", "grok-4-1-fast-non-reasoning")
+
+
+def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
+    api_key = os.environ["XAI_API_KEY"]
+    if voice_mode == "budget":
+        tts_voice = BUDGET_TTS_VOICES.get((persona_voice or "").lower(), "ara")
+        logger.info("Voice engine: budget (tts voice=%s, llm=%s)", tts_voice, BUDGET_LLM_MODEL)
+        return AgentSession(
+            stt=xai.STT(api_key=api_key, language="en", endpointing=800),
+            llm=xai.responses.LLM(model=BUDGET_LLM_MODEL, api_key=api_key, max_output_tokens=160),
+            # Speak one whole sentence at a time. Feeding the voice word by word made it
+            # mispronounce simple words (e.g. "why" for "my") and repeat them.
+            tts=agent_tts.StreamAdapter(
+                tts=xai.TTS(api_key=api_key, voice=tts_voice, language="en", text_normalization=True),
+                sentence_tokenizer=tokenize.basic.SentenceTokenizer(),
+            ),
+            turn_detection="stt",
+        )
+    logger.info("Voice engine: realtime (voice=%s)", persona_voice)
+    return AgentSession(
+        llm=xai.realtime.RealtimeModel(voice=persona_voice, api_key=api_key),
+    )
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -230,6 +473,9 @@ async def entrypoint(ctx: JobContext) -> None:
     persona_voice: str = metadata.get("personaVoice", os.environ.get("XAI_VOICE", "Ara"))
     conversion_threshold: int = metadata.get("conversionThreshold", 4)
     prior_messages: list[dict] = metadata.get("messages", [])
+    # Cost controls: the app decides the longest this call may run (15 minutes, or less
+    # if the person's voice allowance is nearly used up).
+    max_call_seconds: int = int(metadata.get("maxCallSeconds", DEFAULT_MAX_CALL_SECONDS))
 
     logger.info(
         "Starting session | persona=%s | conversation=%s | threshold=%d | mood=%s | prior_messages=%d",
@@ -251,12 +497,8 @@ async def entrypoint(ctx: JobContext) -> None:
         elif role == "assistant":
             initial_ctx.add_message(role="assistant", content=content)
 
-    session = AgentSession(
-        llm=xai.realtime.RealtimeModel(
-            voice=persona_voice,
-            api_key=os.environ["XAI_API_KEY"],
-        ),
-    )
+    voice_mode: str = str(metadata.get("voiceMode") or os.environ.get("VOICE_MODE", "budget")).lower()
+    session = build_session(voice_mode, persona_voice)
 
     witness = WitnessPersona(
         persona_name,
@@ -277,11 +519,22 @@ async def entrypoint(ctx: JobContext) -> None:
     # event below (assistant side — on_agent_turn_completed was removed from the Agent
     # base class in livekit-agents 1.8). Each fires exactly once per finalized item, so
     # this does not double-save.
+    # The realtime voice model never calls on_user_turn_completed, so the witness's
+    # words were never saved. Save them from the transcription events instead.
     @session.on("conversation_item_added")
     def _on_conversation_item_added(ev: ConversationItemAddedEvent) -> None:
-        if getattr(ev.item, "role", None) != "assistant":
-            return
-        witness.save_assistant_turn(ev.item.text_content)
+        role = getattr(ev.item, "role", None)
+        if role == "assistant":
+            witness.save_assistant_turn(ev.item.text_content)
+        elif role == "user":
+            witness.save_user_turn(ev.item.text_content)
+
+    @session.on("user_input_transcribed")
+    def _on_user_input_transcribed(ev) -> None:
+        # Budget mode hears a sentence in several pieces; the whole turn is saved once,
+        # from conversation_item_added, so the transcript and the score aren't cluttered.
+        if voice_mode != "budget" and getattr(ev, "is_final", False):
+            witness.save_user_turn(getattr(ev, "transcript", ""))
 
     # Trigger the persona to greet the user first (system prompt already instructs agent to speak first)
     try:
@@ -289,11 +542,103 @@ async def entrypoint(ctx: JobContext) -> None:
     except Exception as e:
         logger.warning("Could not trigger initial greeting: %s", e)
 
+    # --- Cost controls: time limit and hanging up on silence ---------------------------
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    state = {"last_activity": loop.time(), "agent_speaking": False, "asked_still_there": False,
+             "warned": False, "ending": False}
+
+    def _mark_activity() -> None:
+        state["last_activity"] = loop.time()
+        state["asked_still_there"] = False
+
+    @session.on("user_input_transcribed")
+    def _on_user_speech(ev) -> None:
+        _mark_activity()
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev) -> None:
+        if getattr(ev, "new_state", None) == "speaking":
+            _mark_activity()
+
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev) -> None:
+        new_state = getattr(ev, "new_state", None)
+        state["agent_speaking"] = new_state == "speaking"
+        if new_state in ("listening", "speaking"):
+            # Silence is counted from when the persona finishes talking.
+            state["last_activity"] = loop.time()
+
+    async def _say(instructions: str) -> None:
+        try:
+            handle = session.generate_reply(instructions=instructions)
+            await asyncio.wait_for(asyncio.shield(asyncio.ensure_future(_await_handle(handle))), timeout=20)
+        except Exception as exc:
+            logger.warning("Could not speak line: %s", exc)
+
+    async def _await_handle(handle) -> None:
+        if hasattr(handle, "wait_for_playout"):
+            await handle.wait_for_playout()
+        else:
+            await handle
+
+    async def _end_call(reason: str) -> None:
+        if state["ending"]:
+            return
+        state["ending"] = True
+        logger.info("Ending call (%s): room=%s", reason, ctx.room.name)
+        await _say(
+            "Our conversation has to end now. Say a short, warm goodbye in character (one or two "
+            "sentences), thanking them for talking with you. Do not ask a question."
+        )
+        await asyncio.sleep(1.0)
+        await loop.run_in_executor(None, end_room_in_app, ctx.room.name)
+
+    async def _watchdog() -> None:
+        while not state["ending"]:
+            await asyncio.sleep(3)
+            now = loop.time()
+            elapsed = now - started_at
+            if elapsed >= max_call_seconds:
+                await _end_call("time limit")
+                return
+            if (not state["warned"] and max_call_seconds > WRAP_UP_WARNING_SECONDS * 2
+                    and elapsed >= max_call_seconds - WRAP_UP_WARNING_SECONDS):
+                state["warned"] = True
+                await _say(
+                    "Naturally and briefly, in character, mention that you only have a couple more "
+                    "minutes to talk today, then keep the conversation going."
+                )
+                _mark_activity()
+                continue
+            if state["agent_speaking"]:
+                continue
+            silent_for = now - state["last_activity"]
+            if not state["asked_still_there"] and silent_for >= IDLE_CHECK_SECONDS:
+                state["asked_still_there"] = True
+                await _say("The other person has gone quiet for a while. Briefly ask, in character, if they're still there.")
+                state["last_activity"] = loop.time()
+                state["asked_still_there"] = True
+            elif state["asked_still_there"] and silent_for >= IDLE_HANGUP_SECONDS:
+                await _end_call("silence")
+                return
+
+    watchdog = asyncio.create_task(_watchdog())
+
+    async def _on_shutdown() -> None:
+        state["ending"] = True
+        watchdog.cancel()
+        seconds = int(loop.time() - started_at)
+        await loop.run_in_executor(None, report_voice_usage, conversation_id, ctx.room.name, seconds)
+
+    ctx.add_shutdown_callback(_on_shutdown)
+
 
 if __name__ == "__main__":
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,
-            agent_name="gracetalk-agent",
+            # Test copies set LIVEKIT_AGENT_NAME so they never pick up live calls.
+            agent_name=os.environ.get("LIVEKIT_AGENT_NAME", "gracetalk-agent"),
         )
     )

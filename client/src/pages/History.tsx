@@ -1,3 +1,4 @@
+import { PersonaAvatar } from "@/components/PersonaAvatar";
 import { useConversations, useDeleteConversation, useDeleteAllConversations } from "@/hooks/use-conversations";
 import { Navigation, MobileHeader, MobileNav } from "@/components/Navigation";
 import { Card } from "@/components/ui/card";
@@ -62,9 +63,7 @@ export default function History() {
                     <div className="flex flex-col sm:flex-row gap-4">
                       {/* Avatar + info */}
                       <div className="flex items-start gap-4 flex-1 min-w-0">
-                        <div className={cn("w-12 h-12 rounded-full flex items-center justify-center font-bold text-lg shrink-0", isCompleted ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary")}>
-                          {conv.personaName?.[0]}
-                        </div>
+                        <PersonaAvatar name={conv.personaName} size="lg" className={cn("w-12 h-12", isCompleted && "opacity-70")} />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="text-base font-semibold text-foreground">{conv.personaName}</h3>

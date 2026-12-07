@@ -1,6 +1,8 @@
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
-import { Shield, MessageCircle, Heart, ArrowRight, Play } from "lucide-react";
+import { Shield, MessageCircle, Heart, ArrowRight, Play, Layers, Gauge, LifeBuoy, UserRound, BookOpenCheck, Phone } from "lucide-react";
+import { PersonaAvatar } from "@/components/PersonaAvatar";
+import { SiteFooter } from "@/components/SiteFooter";
 import { useAuth } from "@/hooks/use-auth";
 
 const DEMO_PERSONAS = [
@@ -85,9 +87,7 @@ export default function Landing() {
               {DEMO_PERSONAS.map((persona) => (
                 <Link key={persona.id} href={`/demo/${persona.id}`}>
                   <div className="bg-card border border-border rounded-2xl p-6 hover:shadow-md hover:border-primary/30 transition-all cursor-pointer group">
-                    <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold mb-4 group-hover:bg-primary/20 transition-colors">
-                      {persona.name[0]}
-                    </div>
+                    <PersonaAvatar name={persona.name} className="mb-4" />
                     <h3 className="font-semibold text-foreground mb-1">{persona.name}</h3>
                     <p className="text-sm text-muted-foreground mb-4">{persona.tagline}</p>
                     <div className="flex items-center gap-2 text-primary text-sm font-medium">
@@ -96,6 +96,30 @@ export default function Landing() {
                   </div>
                 </Link>
               ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Best features */}
+        <section className="py-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center mb-10 space-y-3">
+              <h2 className="text-3xl font-display font-bold text-foreground">Everything You Need to Grow</h2>
+              <p className="text-muted-foreground text-lg">Practice, get coached, and build real confidence.</p>
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6 max-w-5xl mx-auto">
+              <FeatureCard icon={Layers} title="5 Levels, Easy to Expert"
+                description="Start with someone open and seeking, and work up to a deeply hardened skeptic." />
+              <FeatureCard icon={Gauge} title="A 0–10 Score with Coaching"
+                description="After each conversation, see your score, what you did well, how to improve, and helpful Scriptures." />
+              <FeatureCard icon={LifeBuoy} title="Help When You're Stuck"
+                description="Don't know what to say? Tap for a suggested response in the middle of the conversation." />
+              <FeatureCard icon={UserRound} title="Practice with Someone You Know"
+                description="Create a custom persona based on a friend, neighbor or family member you want to reach." />
+              <FeatureCard icon={BookOpenCheck} title="The Training Guide"
+                description="Learn proven, gracious ways to share your faith before you start practicing." />
+              <FeatureCard icon={Phone} title="Natural Voice Calls"
+                description="Talk out loud in a real-time voice conversation — just like a phone call." />
             </div>
           </div>
         </section>
@@ -124,11 +148,7 @@ export default function Landing() {
         </section>
       </main>
 
-      <footer className="py-8 bg-card border-t border-border">
-        <div className="max-w-7xl mx-auto px-4 text-center text-sm text-muted-foreground">
-          <p>&copy; {new Date().getFullYear()} GraceTalk. Soli Deo Gloria.</p>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }

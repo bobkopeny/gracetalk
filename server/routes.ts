@@ -9,6 +9,10 @@ import OpenAI from "openai";
 import { ensureCompatibleFormat, speechToText } from "./replit_integrations/audio";
 import { AccessToken, RoomServiceClient, AgentDispatchClient } from "livekit-server-sdk";
 import rateLimit from "express-rate-limit";
+import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } from "./accountRoutes";
+import { realFirstName } from "@shared/personaDisplay";
+import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES } from "./trial";
+import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -25,14 +29,41 @@ const CHARACTER_NAMES: Record<string, { female: string; male: string }> = {
   "Pete":                  { female: "Jordan",  male: "Pete"    },
   "Gary":                  { female: "Jordan",  male: "Gary"    },
   "Gary Goodguy":          { female: "Jordan",  male: "Gary"    },
+  "The Jehovah's Witness":  { female: "Deborah", male: "Daniel"  },
+  "The Latter-day Saint":   { female: "Emily",   male: "Tyler"   },
+  "The Devout Muslim":      { female: "Amina",   male: "Omar"    },
+  "The Jewish Neighbor":    { female: "Miriam",  male: "Ari"     },
+  "The Devout Catholic":    { female: "Maria",   male: "Tony"    },
 };
 
 function getCharacterName(personaName: string, gender?: string | null): string {
   // Case-insensitive lookup so "PETE", "Doubting THOMAS" etc. still match
   const key = Object.keys(CHARACTER_NAMES).find(k => k.toLowerCase() === personaName.toLowerCase());
   if (key) return gender === "male" ? CHARACTER_NAMES[key].male : CHARACTER_NAMES[key].female;
+  // Custom personas: always use the real name the user typed ("Test Neighbor Joe" -> "Joe").
+  // Only role labels like "The Skeptic" fall back to a generic name.
+  if (!/^the\s/i.test(personaName.trim())) {
+    const real = realFirstName(personaName);
+    if (real) return real;
+  }
   return gender === "male" ? "Alex" : "Jordan";
 }
+
+const MALE_VOICE_IDS = new Set(["Rex", "Leo", "Orion", "Vale"]);
+function genderFromVoice(voice?: string | null): "male" | "female" {
+  return voice && MALE_VOICE_IDS.has(voice) ? "male" : "female";
+}
+
+// Shared speaking style so personas sound like real people, not assistants.
+const HUMAN_STYLE = `HOW TO TALK — sound like a real person, not an assistant:
+- Usually reply in 1 to 3 short sentences, the way people really talk.
+- Often ask a question back, so it feels like a two-way conversation.
+- Never use assistant phrases like "feel free to let me know", "If there's anything else you'd like to discuss", "I'm here to help", "Great question" or "Thanks for sharing".
+- Don't repeat back or summarize what the other person just said. Just respond to it.
+- Use plain, everyday words and contractions. No lists, headings or bullet points.
+- Do not use profanity or crude language.`;
+
+const DEMO_MESSAGE_LIMIT = 8;
 
 const SESSION_MOODS: Record<number, string[]> = {
   1: [
@@ -103,6 +134,11 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ extended: false, limit: "50mb" }));
 
+  // Account: delete account, forgot/reset password
+  await runAccountMigrations();
+  await runTrialMigrations();
+  registerAccountRoutes(app);
+
   // Middleware to ensure user is authenticated
   const requireAuth = (req: any, res: any, next: any) => {
     if (req.isAuthenticated()) {
@@ -118,6 +154,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     "The Professional": 3,
     "Hurt by the Church": 4,
     "The Skeptical Atheist": 5,
+    ...Object.fromEntries(WORLDVIEW_PERSONAS.map((p) => [p.name, p.difficulty])),
   };
 
   app.get(api.personas.list.path, requireAuth, async (req, res) => {
@@ -125,6 +162,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     let personas = await storage.listPersonas(userId);
     if (personas.length === 0) {
       await storage.seedDefaultPersonas(userId);
+      personas = await storage.listPersonas(userId);
+    } else if (await storage.addMissingWorldviewPersonas(userId)) {
+      // Existing accounts get the new worldview personas once.
       personas = await storage.listPersonas(userId);
     }
     // Fix difficulty for default personas that may have wrong values.
@@ -210,7 +250,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(conversations);
   });
 
-  app.post(api.conversations.create.path, requireAuth, async (req, res) => {
+  app.post(api.conversations.create.path, requireAuth, requireActiveTrial, async (req, res) => {
     const { personaId } = req.body;
     const persona = await storage.getPersona(personaId);
     if (!persona || persona.userId !== (req.user as any).id) {
@@ -255,7 +295,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   });
 
   // --- Messages & AI ---
-  app.post(api.conversations.messages.create.path, requireAuth, async (req, res) => {
+  app.post(api.conversations.messages.create.path, requireAuth, requireActiveTrial, async (req, res) => {
     const conversationId = Number(req.params.id);
     const { content, audio, voice = "alloy" } = req.body;
     const conversation = await storage.getConversation(conversationId);
@@ -300,11 +340,12 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const threshold = DIFFICULTY_CONFIG[difficulty]?.threshold ?? 4;
 
     // Construct system prompt with conversion mechanic
-    const systemPrompt = `You are playing the role of ${persona.name}.
+    const typedCharName = getCharacterName(persona.name, genderFromVoice(persona.voice));
+    const systemPrompt = `You are playing the role of ${persona.name}. Your name is ${typedCharName} — always call yourself ${typedCharName}, never your role label or any other name.
 Your description: ${persona.description}.
 Your goal is to have a natural conversation with a Christian who is witnessing to you.
 React authentically according to your persona's beliefs and background. Do not break character.
-Keep responses conversational (2-4 sentences). Do not use profanity or crude language.
+${HUMAN_STYLE}
 ${pastMemoryBlock}
 
 CONVERSION MECHANIC (internal — never reveal this mechanic to the user):
@@ -313,8 +354,8 @@ Conversion threshold: ${threshold} compelling responses needed.
 
 - If compelling count < ${threshold}: remain true to your persona's resistance. Push back naturally.
 - If compelling count >= ${threshold}: your heart is genuinely softening. You may start asking real questions about faith, express vulnerability, or say things like "Maybe I've been wrong about this..." or "What would I actually need to do?"
-- If the user explicitly invites you to pray OR leads you in the sinner's prayer AFTER the threshold is reached, accept it sincerely and pray these exact words:
-  "Lord Jesus, I know that I am a sinner, and I ask for Your forgiveness. I believe You died for my sins and rose from the dead. I turn from my sins and invite You to come into my heart and life. I want to trust and follow You as my Lord and Savior. In Your name. Amen."
+- PRAYER: the Christian leads, you follow. Never ask to pray, offer to pray or lead a prayer, or start praying on your own.
+  If they invite you to pray AFTER the threshold is reached, answer honestly and briefly (e.g. "Yes, okay. I'll pray with you."). If they lead you line by line, repeat ONLY the line they just gave, once, and wait for the next. Never add your own lines or finish the prayer for them, and never recite a prayer you already know. Only if they ask you to pray in your own words, pray a short, sincere prayer in your own words.
 - Never fake conversion before the threshold is reached. Only count truly meaningful, persona-specific responses.
 
 Always detect the user's language and respond naturally in that same language while keeping the exact same personality.`;
@@ -382,6 +423,7 @@ Always detect the user's language and respond naturally in that same language wh
   });
 
   // --- Feedback ---
+  const feedbackInFlight = new Map<number, Promise<any>>();
   app.post(api.conversations.feedback.generate.path, requireAuth, async (req, res) => {
     const conversationId = Number(req.params.id);
     const conversation = await storage.getConversation(conversationId);
@@ -389,37 +431,89 @@ Always detect the user's language and respond naturally in that same language wh
       return res.status(404).json({ message: "Conversation not found" });
     }
 
+    // Score each conversation only once at a time: a second request that arrives
+    // while the first is still running gets the same result instead of a new score.
+    const inFlight = feedbackInFlight.get(conversationId);
+    if (inFlight) {
+      try { return res.status(201).json(await inFlight); }
+      catch { return res.status(500).json({ message: "Could not generate feedback" }); }
+    }
+    const job = generateFeedbackFor(req, conversation);
+    feedbackInFlight.set(conversationId, job);
+    try {
+      res.status(201).json(await job);
+    } catch (err) {
+      console.error("feedback generation failed", err);
+      res.status(500).json({ message: "Could not generate feedback" });
+    } finally {
+      feedbackInFlight.delete(conversationId);
+    }
+  });
+
+  async function generateFeedbackFor(req: any, conversation: any) {
+    const conversationId = conversation.id;
+
     const messages = await storage.getMessages(conversationId);
     const persona = await storage.getPersona(conversation.personaId);
 
     const difficulty = (persona?.difficulty ?? 3) as 1 | 2 | 3 | 4 | 5;
     const diffLabel = DIFFICULTY_CONFIG[difficulty]?.label ?? "Challenging";
 
+    const userTurns = messages.filter(m => m.role === "user").length;
+    const missingWitnessSide = userTurns === 0 && messages.some(m => m.role === "assistant");
+
     // System prompt for coaching — returns structured JSON with score
     const feedbackPrompt = `You are a compassionate biblical coach analyzing a witnessing conversation.
-Analyze the conversation between a Christian witness (User) and ${persona?.name} (Assistant).
+GraceTalk exists to teach Christians how to share the gospel, to encourage them to witness, and to
+evaluate and improve their witness. Your feedback should leave the Witness better equipped and more
+eager to share their faith again: teach specifically, praise what was faithful, and encourage.
+Analyze the conversation between a Christian witness ("Witness") and ${persona?.name} ("Persona").
+The Witness is the person practicing; the Persona is the character they are talking with. Never confuse the two.
 Persona Description: ${persona?.description}.
 Persona Difficulty: ${diffLabel} (${difficulty}/5).
 
+THE GOAL IS A FAITHFUL WITNESS, NOT A CONVERSION. A witness plants seeds and trusts God with
+the results. Score the Witness on faithfulness, not on whether the Persona prayed or believed.
+Never lower the score because the Persona did not convert.
+
+We want to encourage an organic, Spirit-dependent, Scripture-based gospel presentation that is
+considerate and compelling — a clear, bold witness that uses Scripture, logic and love.
+
+ANY FAITHFUL METHOD IS WELCOME. The Romans Road, the Four Spiritual Laws, the Way of the Master
+(using God's law to show sin before grace), or simply sharing naturally in one's own words — God
+uses all of them. Never mark someone down for which method they chose, and don't push them toward a
+different one. Evaluate whether the gospel was clear, true to Scripture and lovingly delivered.
+
+A faithful witness:
+1. Shares a clear, compelling gospel message — who Jesus is, our sin, His death and resurrection, and salvation by grace through faith — boldly yet humbly.
+2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending.
+3. Shows genuine interest in the person — listens, remembers what they said, responds to their story.
+4. Asks good questions to understand the person and draw them out.
+5. Shares a personal testimony of what Christ has done.
+6. Uses Scripture (and sound reasoning where it helps) — truth spoken in love.
+7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond.
+
 Scoring rubric (1–10):
-- 1–2: Ineffective — pushy, ignored persona's concerns, no empathy
-- 3–4: Developing — some good moments but significant missed opportunities
-- 5–6: Competent — solid approach, engaged with persona's concerns
-- 7–8: Strong — excellent empathy, good biblical grounding, meaningful dialogue
-- 9–10: Expert — masterful witnessing, addressed every objection, genuine connection
+- 1–2: Unfaithful or harmful — pushy, disrespectful, or no real gospel content
+- 3–4: Developing — kind but the gospel was unclear or missing, or several elements absent
+- 5–6: Partial — some good elements but missing a clear gospel or an invitation to repentance and faith
+- 7–8: Faithful (PASSING) — clear gospel, considerate and genuinely interested, asked questions, and included testimony and/or Scripture and an invitation to repentance and faith
+- 9–10: Exemplary — all seven elements done well and woven naturally into a caring conversation
+A Witness who covers the seven elements well earns 7 or higher even if the Persona stays unconvinced.
+In scoreBreakdown, name which of the seven elements were present and which were missing.
 
 CONVERSION DETECTION — READ THE FULL TRANSCRIPT CAREFULLY before deciding.
-Set "converted": true if ANY of these appear in the Assistant's messages:
+Set "converted": true if ANY of these appear in the Persona's messages:
 - The sinner's prayer or any version of it ("Lord Jesus, I know that I am a sinner..." or similar)
 - Words like "Amen", "I accept Jesus", "I believe in Christ", "I want to follow Jesus", "I receive Christ"
 - The persona agreeing to pray, accepting an invitation to pray, or praying aloud with the witness
 - Any statement where the persona gives their life to God or receives Christ as Savior
-- IMPORTANT: If you see prayer language or "Amen" anywhere in the Assistant's messages, that IS a conversion. Do NOT set converted to false if the persona prayed.
+- IMPORTANT: If you see prayer language or "Amen" anywhere in the Persona's messages, that IS a conversion. Do NOT set converted to false if the persona prayed.
 
-If converted is true, score MUST be at least 8. A conversion with strong witnessing is a 9 or 10.
+A conversion is cause for rejoicing and kudos, but the score still reflects the faithfulness of the witness.
 If the transcript is empty or very short, set converted to false and score to 1.
 
-SPECIAL KUDOS — look for these relational gestures in the User's messages:
+SPECIAL KUDOS — look for these relational gestures in the Witness's messages:
 - Inviting the persona to church ("would you like to come to church", "join me this Sunday", etc.)
 - Offering or giving the persona a Bible ("I'd love to give you a Bible", "can I bring you a Bible", etc.)
 These are warm, relationship-building acts that go beyond words. If you detect one, set the corresponding kudos flag and add a warm, specific sentence in generalFeedback praising it.
@@ -437,21 +531,30 @@ Return ONLY valid JSON with exactly these fields (no markdown, no code fences):
   "youtubeSearches": { "<short 3-6 word label>": "<YouTube search query>", ... }
 }
 For youtubeSearches, include one entry per improvement point — a short label (3-6 words) mapped to a specific YouTube search query (e.g. "Responding to problem of evil", "Sharing faith with atheists apologetics"). Omit if there are no improvements.
+${missingWitnessSide ? `
+NOTE: This was a voice call and the Witness's spoken words were not captured — only the Persona's side is in the transcript. Judge the Witness by how the Persona responded (openness, questions answered, whether they prayed). Do NOT criticize the Witness for things you cannot see, and do not lower the score because their words are missing.` : ""}
 Keep the tone warm, constructive, and encouraging. Be specific to this persona's background.`;
 
     const response = await openai.chat.completions.create({
       model: "gpt-4o",
       messages: [
         { role: "system", content: feedbackPrompt },
-        { role: "user", content: JSON.stringify(messages.map(m => ({ role: m.role, content: m.content }))) }
+        { role: "user", content: JSON.stringify(messages.map(m => ({ speaker: m.role === "user" ? "Witness" : "Persona", content: m.content }))) }
       ],
     });
 
     const raw = extractJSON(response.choices[0].message.content || "{}");
-    const feedback = await storage.createFeedback(conversationId, raw);
 
     let parsed: any = {};
-    try { parsed = JSON.parse(raw); } catch { parsed = { generalFeedback: raw, strengths: "", improvements: "", biblicalReferences: "", score: null, converted: false }; }
+    let parsedOk = true;
+    try { parsed = JSON.parse(raw); } catch { parsedOk = false; parsed = { generalFeedback: raw, strengths: "", improvements: "", biblicalReferences: "", score: null, converted: false }; }
+
+    // The app's own prayer detection (voice agent) is authoritative for "converted".
+    // Conversion is celebrated but doesn't change the score — scoring is about faithful witness.
+    const fresh = await storage.getConversation(conversationId);
+    if (fresh?.converted === true || conversation.converted === true) parsed.converted = true;
+
+    const feedback = await storage.createFeedback(conversationId, parsedOk ? JSON.stringify(parsed) : raw);
 
     // Mark conversation converted if the persona prayed the sinner's prayer
     if (parsed.converted === true) {
@@ -462,11 +565,12 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     if (parsed.score != null) {
       const userId = (req.user as any).id;
       const moodIndex = typeof req.body.moodIndex === "number" ? req.body.moodIndex : undefined;
+      // A level is passed with a faithful witness (score 7+), whether or not the persona converted.
       await storage.upsertUserProgress(userId, conversation.personaId, parsed.score, moodIndex);
     }
 
-    res.status(201).json({ ...feedback, ...parsed });
-  });
+    return { ...feedback, ...parsed };
+  }
 
   app.get(api.conversations.feedback.get.path, requireAuth, async (req, res) => {
     const conversationId = Number(req.params.id);
@@ -486,7 +590,7 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
   });
 
   // --- Help Button (mid-conversation coaching) ---
-  app.post("/api/conversations/:id/help", requireAuth, async (req, res) => {
+  app.post("/api/conversations/:id/help", requireAuth, requireActiveTrial, async (req, res) => {
     const conversationId = Number(req.params.id);
     const conversation = await storage.getConversation(conversationId);
     if (!conversation || conversation.userId !== (req.user as any).id) {
@@ -587,6 +691,18 @@ No preamble, no explanation, just the suggestion.`;
     if ((req.user as any).id !== adminId) return res.status(403).json({ message: "Forbidden" });
     next();
   };
+
+  registerTrialRoutes(app, requireAuth, requireAdmin);
+
+  // Owner switch between the natural (realtime) voice and the cheaper (budget) voice.
+  app.get("/api/admin/voice-mode", requireAdmin, async (_req, res) => {
+    res.json({ mode: await getSetting<string>("voice_mode", "budget") });
+  });
+  app.put("/api/admin/voice-mode", requireAdmin, async (req, res) => {
+    const mode = req.body?.mode === "budget" ? "budget" : "realtime";
+    await setSetting("voice_mode", mode);
+    res.json({ mode });
+  });
 
   app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     const [totalUsers, totalConversations, prayerMoments, recentConversations, personaStats, conversationPeriods, userPeriods] = await Promise.all([
@@ -700,6 +816,28 @@ No preamble, no explanation, just the suggestion.`;
     res.json(testimonials);
   });
 
+  // --- Admin: approved YouTube videos for the feedback page ---
+  app.get("/api/admin/youtube-links", requireAdmin, async (_req, res) => {
+    res.json(await getSetting("youtube_links", []));
+  });
+
+  app.put("/api/admin/youtube-links", requireAdmin, async (req, res) => {
+    const text = String(req.body?.text ?? "");
+    const links: Array<{ topic: string; title: string; url: string }> = [];
+    const lines = text.split("\n");
+    for (let n = 0; n < lines.length; n++) {
+      const line = lines[n];
+      if (!line.trim()) continue;
+      const parts = line.split("|").map((part: string) => part.trim());
+      if (parts.length < 3 || !parts[0] || !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(parts[2])) {
+        return res.status(400).json({ message: `Line ${n + 1} should be: topic | title | https://youtube.com/... link` });
+      }
+      links.push({ topic: parts[0], title: parts[1] || parts[0], url: parts[2] });
+    }
+    await setSetting("youtube_links", links);
+    res.json({ links });
+  });
+
   // --- Demo (no auth required) ---
   const DEMO_PERSONAS = [
     { id: "open-heart", name: "The Open Heart", description: "A spiritually curious person who grew up without strong religious ties but feels an inner longing for something more. They ask genuine questions about meaning, purpose, and whether God exists. They are warm, emotionally open, and receptive to personal stories and experiences. They may have tried meditation or new-age spirituality. They are not hostile—just searching. They respond well to compassion, personal testimony, and genuine connection." },
@@ -708,6 +846,15 @@ No preamble, no explanation, just the suggestion.`;
     { id: "hurt-by-church", name: "Hurt by the Church", description: "Was raised in church but experienced real pain—judgmental community, a pastor who failed them, legalism, or feeling rejected during a personal crisis. Has genuine wounds and is guarded. May believe in God somewhere deep down but is angry at Christians and the institution. Quick to bring up hypocrisy and past hurts. Needs to feel heard and validated before any spiritual conversation can go deeper. Does NOT respond well to platitudes or being told to 'just forgive.' Responds to empathy, humility, and honest acknowledgment of the church's failures." },
     { id: "skeptical-atheist", name: "The Skeptical Atheist", description: "An intellectually curious person who has concluded there is no God based on science, logic, and the problem of evil. Familiar with common Christian arguments and has counter-arguments ready. Challenges the reliability of the Bible, the existence of miracles, and the exclusivity of Christianity. Not mean-spirited, but firm and confident. Values evidence and rational thought. Responds best to honest intellectual engagement, not emotional appeals. Is willing to follow the argument wherever it leads if you engage respectfully and thoughtfully." },
   ];
+
+  // Same voices the built-in personas use on the Personas page.
+  const DEMO_VOICES: Record<string, string> = {
+    "open-heart": "Aria",
+    "spiritual-agnostic": "Eve",
+    "professional": "Leo",
+    "hurt-by-church": "Eve",
+    "skeptical-atheist": "Rex",
+  };
 
   const guestRateLimit = rateLimit({
     windowMs: 60 * 1000,
@@ -732,16 +879,22 @@ No preamble, no explanation, just the suggestion.`;
       return res.status(404).json({ message: "Persona not found" });
     }
 
-    const charName = getCharacterName(persona.name);
+    const priorUserMessages = Array.isArray(history) ? history.filter((m: any) => m?.role === "user").length : 0;
+    if (priorUserMessages >= DEMO_MESSAGE_LIMIT) {
+      return res.status(403).json({ message: "You've used all the free demo messages. Create a free account to keep practicing.", limitReached: true });
+    }
+
+    const charName = getCharacterName(persona.name, genderFromVoice(DEMO_VOICES[persona.id]));
     const systemPrompt = `You are playing the role of ${persona.name}. Your name is ${charName} — always introduce yourself as ${charName}, never as your role label.
 Your description: ${persona.description}.
 Your goal is to have a natural conversation with a Christian who is witnessing to you.
 React according to your persona's beliefs and background. Do not break character.
-Keep responses conversational (2-4 sentences). If they make a good point, acknowledge it but stay true to your beliefs.
+If they make a good point, acknowledge it but stay true to your beliefs.
+${HUMAN_STYLE}
 Always detect the user's language and respond naturally in that same language while keeping the exact same personality.`;
 
     const chatHistory = Array.isArray(history)
-      ? history.map((m: { role: string; content: string }) => ({
+      ? history.slice(-2 * DEMO_MESSAGE_LIMIT).map((m: { role: string; content: string }) => ({
           role: m.role as "user" | "assistant",
           content: m.content,
         }))
@@ -758,6 +911,28 @@ Always detect the user's language and respond naturally in that same language wh
 
     const reply = response.choices[0].message.content || "...";
     res.json({ role: "assistant", content: reply });
+  });
+
+  // --- Demo help button: suggested response for typed demo chats ---
+  app.post("/api/demo/help", guestRateLimit, async (req, res) => {
+    const { personaId, messages: history } = req.body;
+    const persona = DEMO_PERSONAS.find((p) => p.id === personaId);
+    if (!persona) return res.status(404).json({ message: "Persona not found" });
+    const recent = Array.isArray(history) ? history.slice(-10) : [];
+    const coachPrompt = `You are a biblical witnessing coach helping someone mid-conversation.
+The user is practicing with a persona: ${persona.name} — ${persona.description}.
+Review their conversation and give ONE concrete, 1-2 sentence suggestion they can use RIGHT NOW.
+Be specific to this persona's resistance or emotional state. Start with "Try:" and give actual words they could say.
+No preamble, no explanation, just the suggestion.`;
+    const response = await openai.chat.completions.create({
+      model: "gpt-4o",
+      messages: [
+        { role: "system", content: coachPrompt },
+        { role: "user", content: JSON.stringify(recent.map((m: any) => ({ role: m.role, content: String(m.content ?? "").slice(0, 2000) }))) },
+      ],
+      max_tokens: 120,
+    });
+    res.json({ hint: response.choices[0].message.content || "" });
   });
 
   // --- Demo LiveKit token (no auth required) ---
@@ -778,12 +953,13 @@ Always detect the user's language and respond naturally in that same language wh
     const roomName = `demo-${personaId}-${Date.now()}`;
     const identity = `guest-${Date.now()}`;
 
+    const demoVoice = DEMO_VOICES[persona.id] ?? "Aria";
     const roomMetadata = JSON.stringify({
       personaName: persona.name,
-      characterName: getCharacterName(persona.name),
+      characterName: getCharacterName(persona.name, genderFromVoice(demoVoice)),
       personaDescription: persona.description,
-      sessionMood: getSessionMood(3),
-      personaVoice: "Eve",
+      sessionMood: getSessionMood(3).mood,
+      personaVoice: demoVoice,
       conversationId: null,
       messages: [],
     });
@@ -793,7 +969,7 @@ Always detect the user's language and respond naturally in that same language wh
 
     // Explicitly dispatch the named agent to this room
     const dispatchClient = new AgentDispatchClient(livekitUrl, apiKey, apiSecret);
-    await dispatchClient.createDispatch(roomName, "gracetalk-agent");
+    await dispatchClient.createDispatch(roomName, process.env.LIVEKIT_AGENT_NAME || "gracetalk-agent");
 
     const at = new AccessToken(apiKey, apiSecret, { identity, metadata: roomMetadata });
     at.addGrant({ roomJoin: true, room: roomName, canPublish: true, canSubscribe: true });
@@ -810,11 +986,47 @@ Always detect the user's language and respond naturally in that same language wh
     }
     const conversationId = Number(req.params.id);
     await storage.markConversationConverted(conversationId);
-    logger.info?.(`[agent] Conversation ${conversationId} marked converted via prayer detection`);
+    console.log(`[agent] Conversation ${conversationId} marked converted via prayer detection`);
     res.status(200).json({ ok: true });
   });
 
   // --- Agent callback (agent saves voice transcripts back to the DB) ---
+  // Voice agent reports how long a call lasted (counts toward the trial's voice minutes).
+  app.post("/api/agent/voice-usage", async (req, res) => {
+    const secret = req.headers["x-agent-secret"];
+    if (!secret || secret !== process.env.GRACETALK_AGENT_SECRET) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+    const { conversationId, roomName, seconds } = req.body ?? {};
+    if (!roomName || typeof seconds !== "number") return res.status(400).json({ message: "roomName and seconds required" });
+    const conversation = conversationId ? await storage.getConversation(Number(conversationId)) : undefined;
+    await recordVoiceUsage(String(roomName), conversation?.id ?? null, conversation?.userId ?? null, seconds);
+    res.status(204).send();
+  });
+
+  // Voice agent asks to close a call (time limit or long silence); this disconnects the user too.
+  app.post("/api/agent/rooms/end", async (req, res) => {
+    const secret = req.headers["x-agent-secret"];
+    if (!secret || secret !== process.env.GRACETALK_AGENT_SECRET) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+    const roomName = String(req.body?.roomName ?? "");
+    const { LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET } = process.env;
+    if (!roomName || !LIVEKIT_URL || !LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) return res.status(400).json({ message: "Cannot end room" });
+    try {
+      await new RoomServiceClient(LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET).deleteRoom(roomName);
+    } catch (err: any) {
+      console.warn("[voice] could not end room", roomName, err?.message);
+    }
+    res.status(204).send();
+  });
+
+  // How many trial voice minutes the signed-in person has used.
+  app.get("/api/user/voice-usage", requireAuth, async (req, res) => {
+    const used = await voiceSecondsUsed((req.user as any).id);
+    res.json({ usedMinutes: Math.round(used / 60), includedMinutes: TRIAL_VOICE_MINUTES });
+  });
+
   app.post("/api/agent/conversations/:id/messages", async (req, res) => {
     const secret = req.headers["x-agent-secret"];
     if (!secret || secret !== process.env.GRACETALK_AGENT_SECRET) {
@@ -838,7 +1050,7 @@ Always detect the user's language and respond naturally in that same language wh
   });
 
   // --- LiveKit Voice Agent ---
-  app.post("/api/livekit/token", requireAuth, async (req, res) => {
+  app.post("/api/livekit/token", requireAuth, requireActiveTrial, async (req, res) => {
     const { conversationId } = req.body;
     if (!conversationId) {
       return res.status(400).json({ message: "conversationId is required" });
@@ -852,6 +1064,15 @@ Always detect the user's language and respond naturally in that same language wh
     let persona = await storage.getPersona(conversation.personaId);
     if (!persona) {
       return res.status(404).json({ message: "Persona not found" });
+    }
+
+    // Voice is the costly part: each call is capped, and the free trial includes a set number of voice minutes.
+    const maxCallSeconds = await allowedCallSeconds(req.user as any);
+    if (maxCallSeconds < 60) {
+      return res.status(402).json({
+        message: `You've used the ${TRIAL_VOICE_MINUTES} voice minutes included in your free trial. You can keep practicing by typing.`,
+        voiceLimitReached: true,
+      });
     }
 
     const apiKey = process.env.LIVEKIT_API_KEY;
@@ -906,6 +1127,8 @@ Always detect the user's language and respond naturally in that same language wh
       conversionThreshold,
       conversationId: conversation.id,
       messages: messageHistory,
+      maxCallSeconds,
+      voiceMode: await getSetting<string>("voice_mode", "budget"),
     });
 
     // Create the room with metadata so the agent can read it via ctx.room.metadata
@@ -914,7 +1137,7 @@ Always detect the user's language and respond naturally in that same language wh
 
     // Explicitly dispatch the named agent to this room (more reliable than AUTO dispatch)
     const dispatchClient = new AgentDispatchClient(livekitUrl, apiKey, apiSecret);
-    await dispatchClient.createDispatch(roomName, "gracetalk-agent");
+    await dispatchClient.createDispatch(roomName, process.env.LIVEKIT_AGENT_NAME || "gracetalk-agent");
 
     const at = new AccessToken(apiKey, apiSecret, {
       identity,
