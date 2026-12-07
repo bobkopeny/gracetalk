@@ -411,6 +411,7 @@ Always detect the user's language and respond naturally in that same language wh
   });
 
   // --- Feedback ---
+  const feedbackInFlight = new Map<number, Promise<any>>();
   app.post(api.conversations.feedback.generate.path, requireAuth, async (req, res) => {
     const conversationId = Number(req.params.id);
     const conversation = await storage.getConversation(conversationId);
@@ -418,21 +419,41 @@ Always detect the user's language and respond naturally in that same language wh
       return res.status(404).json({ message: "Conversation not found" });
     }
 
+    // Score each conversation only once at a time: a second request that arrives
+    // while the first is still running gets the same result instead of a new score.
+    const inFlight = feedbackInFlight.get(conversationId);
+    if (inFlight) {
+      try { return res.status(201).json(await inFlight); }
+      catch { return res.status(500).json({ message: "Could not generate feedback" }); }
+    }
+    const job = generateFeedbackFor(req, conversation);
+    feedbackInFlight.set(conversationId, job);
+    try {
+      res.status(201).json(await job);
+    } catch (err) {
+      console.error("feedback generation failed", err);
+      res.status(500).json({ message: "Could not generate feedback" });
+    } finally {
+      feedbackInFlight.delete(conversationId);
+    }
+  });
+
+  async function generateFeedbackFor(req: any, conversation: any) {
+    const conversationId = conversation.id;
+
     const messages = await storage.getMessages(conversationId);
     const persona = await storage.getPersona(conversation.personaId);
 
     const difficulty = (persona?.difficulty ?? 3) as 1 | 2 | 3 | 4 | 5;
     const diffLabel = DIFFICULTY_CONFIG[difficulty]?.label ?? "Challenging";
 
-    // Owner-approved videos (edited on the admin page). No match = no link.
-    const approvedVideos = await getSetting<Array<{ topic: string; title: string; url: string }>>("youtube_links", []);
-    const videoInstructions = approvedVideos.length
-      ? `APPROVED VIDEOS (number: topic):\n${approvedVideos.map((v, i) => `${i}: ${v.topic}`).join("\n")}\nIn "videoIds", list the numbers of approved videos whose topic clearly matches one of your improvement points (at most 3). If none clearly match, return an empty list.`
-      : `Return "videoIds" as an empty list.`;
+    const userTurns = messages.filter(m => m.role === "user").length;
+    const missingWitnessSide = userTurns === 0 && messages.some(m => m.role === "assistant");
 
     // System prompt for coaching — returns structured JSON with score
     const feedbackPrompt = `You are a compassionate biblical coach analyzing a witnessing conversation.
-Analyze the conversation between a Christian witness (User) and ${persona?.name} (Assistant).
+Analyze the conversation between a Christian witness ("Witness") and ${persona?.name} ("Persona").
+The Witness is the person practicing; the Persona is the character they are talking with. Never confuse the two.
 Persona Description: ${persona?.description}.
 Persona Difficulty: ${diffLabel} (${difficulty}/5).
 
@@ -444,17 +465,17 @@ Scoring rubric (1–10):
 - 9–10: Expert — masterful witnessing, addressed every objection, genuine connection
 
 CONVERSION DETECTION — READ THE FULL TRANSCRIPT CAREFULLY before deciding.
-Set "converted": true if ANY of these appear in the Assistant's messages:
+Set "converted": true if ANY of these appear in the Persona's messages:
 - The sinner's prayer or any version of it ("Lord Jesus, I know that I am a sinner..." or similar)
 - Words like "Amen", "I accept Jesus", "I believe in Christ", "I want to follow Jesus", "I receive Christ"
 - The persona agreeing to pray, accepting an invitation to pray, or praying aloud with the witness
 - Any statement where the persona gives their life to God or receives Christ as Savior
-- IMPORTANT: If you see prayer language or "Amen" anywhere in the Assistant's messages, that IS a conversion. Do NOT set converted to false if the persona prayed.
+- IMPORTANT: If you see prayer language or "Amen" anywhere in the Persona's messages, that IS a conversion. Do NOT set converted to false if the persona prayed.
 
 If converted is true, score MUST be at least 8. A conversion with strong witnessing is a 9 or 10.
 If the transcript is empty or very short, set converted to false and score to 1.
 
-SPECIAL KUDOS — look for these relational gestures in the User's messages:
+SPECIAL KUDOS — look for these relational gestures in the Witness's messages:
 - Inviting the persona to church ("would you like to come to church", "join me this Sunday", etc.)
 - Offering or giving the persona a Bible ("I'd love to give you a Bible", "can I bring you a Bible", etc.)
 These are warm, relationship-building acts that go beyond words. If you detect one, set the corresponding kudos flag and add a warm, specific sentence in generalFeedback praising it.
@@ -469,16 +490,18 @@ Return ONLY valid JSON with exactly these fields (no markdown, no code fences):
   "scoreBreakdown": "1-2 sentence explanation of the score",
   "converted": <true or false>,
   "kudos": { "invitedToChurch": <true or false>, "offeredBible": <true or false> },
-  "videoIds": [<numbers>]
+  "youtubeSearches": { "<short 3-6 word label>": "<YouTube search query>", ... }
 }
-${videoInstructions}
+For youtubeSearches, include one entry per improvement point — a short label (3-6 words) mapped to a specific YouTube search query (e.g. "Responding to problem of evil", "Sharing faith with atheists apologetics"). Omit if there are no improvements.
+${missingWitnessSide ? `
+NOTE: This was a voice call and the Witness's spoken words were not captured — only the Persona's side is in the transcript. Judge the Witness by how the Persona responded (openness, questions answered, whether they prayed). Do NOT criticize the Witness for things you cannot see, and do not lower the score because their words are missing.` : ""}
 Keep the tone warm, constructive, and encouraging. Be specific to this persona's background.`;
 
     const response = await openai.chat.completions.create({
       model: "gpt-4o",
       messages: [
         { role: "system", content: feedbackPrompt },
-        { role: "user", content: JSON.stringify(messages.map(m => ({ role: m.role, content: m.content }))) }
+        { role: "user", content: JSON.stringify(messages.map(m => ({ speaker: m.role === "user" ? "Witness" : "Persona", content: m.content }))) }
       ],
     });
 
@@ -488,14 +511,13 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     let parsedOk = true;
     try { parsed = JSON.parse(raw); } catch { parsedOk = false; parsed = { generalFeedback: raw, strengths: "", improvements: "", biblicalReferences: "", score: null, converted: false }; }
 
-    // Turn chosen video numbers into the approved links (ignore anything not on the list).
-    const ids: number[] = Array.isArray(parsed.videoIds) ? parsed.videoIds : [];
-    parsed.videos = Array.from(new Set(ids))
-      .filter((i) => Number.isInteger(i) && i >= 0 && i < approvedVideos.length)
-      .slice(0, 3)
-      .map((i) => approvedVideos[i]);
-    delete parsed.videoIds;
-    delete parsed.youtubeSearches;
+    // The app's own prayer detection (voice agent) is authoritative: if the persona
+    // prayed, the conversation is a conversion and earns at least an 8, as the rubric says.
+    const fresh = await storage.getConversation(conversationId);
+    if (fresh?.converted === true || conversation.converted === true) parsed.converted = true;
+    if (parsedOk && parsed.converted === true && typeof parsed.score === "number" && parsed.score < 8) {
+      parsed.score = 8;
+    }
 
     const feedback = await storage.createFeedback(conversationId, parsedOk ? JSON.stringify(parsed) : raw);
 
@@ -513,8 +535,8 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
       await storage.upsertUserProgress(userId, conversation.personaId, parsed.score, moodIndex, wasConverted);
     }
 
-    res.status(201).json({ ...feedback, ...parsed });
-  });
+    return { ...feedback, ...parsed };
+  }
 
   app.get(api.conversations.feedback.get.path, requireAuth, async (req, res) => {
     const conversationId = Number(req.params.id);

@@ -10,7 +10,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { XAI_VOICES } from "@shared/models/persona";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
-import { YoutubeLinksEditor } from "@/components/YoutubeLinksEditor";
 
 function useAdminStats() {
   return useQuery({
@@ -667,7 +666,6 @@ export default function AdminDashboard() {
             )}
           </div>
 
-          <YoutubeLinksEditor />
         </div>
       </main>
       <MobileNav />

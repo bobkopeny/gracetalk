@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from dotenv import load_dotenv
 from livekit.agents import (
@@ -124,6 +125,15 @@ def save_message_to_app(conversation_id: int, role: str, content: str) -> None:
                 import time; time.sleep(1)
 
 
+# Saves run on one background thread: the network calls no longer freeze the voice
+# conversation, and one worker keeps the messages in the order they were spoken.
+_SAVE_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gracetalk-save")
+
+
+def _in_background(fn, *args) -> None:
+    _SAVE_POOL.submit(fn, *args)
+
+
 def mark_converted_in_app(conversation_id: int) -> None:
     """Tell the app the persona prayed the sinner's prayer — mark as converted immediately."""
     try:
@@ -162,16 +172,27 @@ class WitnessPersona(Agent):
         self._conversation_id = conversation_id
         self._last_saved_user: str | None = None
         self._last_saved_assistant: str | None = None
+        self._recent_user_texts: list[str] = []
         logger.info("WitnessPersona created: %s (conv=%s)", persona_name, conversation_id)
 
     async def on_user_turn_completed(
         self, turn_ctx: agent_llm.ChatContext, new_message: agent_llm.ChatMessage
     ) -> None:
-        """Called after the user finishes speaking — save their transcript."""
-        text = new_message.text_content
-        logger.info("on_user_turn_completed: conv=%s text=%r", self._conversation_id, text)
-        if self._conversation_id and text:
-            save_message_to_app(self._conversation_id, "user", text)
+        """Called after the user finishes speaking (not fired by every model) — save it."""
+        self.save_user_turn(new_message.text_content)
+
+    def save_user_turn(self, text: str | None) -> None:
+        """Save what the witness said. Several events can report the same words, so
+        each finished sentence is saved once."""
+        text = (text or "").strip()
+        if not self._conversation_id or not text:
+            return
+        key = " ".join(text.lower().split())
+        if key in self._recent_user_texts:
+            return
+        self._recent_user_texts = (self._recent_user_texts + [key])[-5:]
+        logger.info("user turn saved: conv=%s text=%r", self._conversation_id, text)
+        _in_background(save_message_to_app, self._conversation_id, "user", text)
         self._last_saved_user = text
 
     # NOTE: there is no `on_agent_turn_completed` hook on Agent as of livekit-agents 1.8 —
@@ -182,12 +203,12 @@ class WitnessPersona(Agent):
         """Save the agent's spoken text and check for the sinner's prayer."""
         logger.info("assistant turn added: conv=%s text=%r", self._conversation_id, text)
         if self._conversation_id and text:
-            save_message_to_app(self._conversation_id, "assistant", text)
+            _in_background(save_message_to_app, self._conversation_id, "assistant", text)
             # Detect the sinner's prayer and mark conversion immediately —
             # don't wait for the client-side feedback generation to catch it.
             lower = text.lower()
             if any(phrase in lower for phrase in PRAYER_PHRASES):
-                mark_converted_in_app(self._conversation_id)
+                _in_background(mark_converted_in_app, self._conversation_id)
         self._last_saved_assistant = text
 
 
@@ -282,11 +303,20 @@ async def entrypoint(ctx: JobContext) -> None:
     # event below (assistant side — on_agent_turn_completed was removed from the Agent
     # base class in livekit-agents 1.8). Each fires exactly once per finalized item, so
     # this does not double-save.
+    # The realtime voice model never calls on_user_turn_completed, so the witness's
+    # words were never saved. Save them from the transcription events instead.
     @session.on("conversation_item_added")
     def _on_conversation_item_added(ev: ConversationItemAddedEvent) -> None:
-        if getattr(ev.item, "role", None) != "assistant":
-            return
-        witness.save_assistant_turn(ev.item.text_content)
+        role = getattr(ev.item, "role", None)
+        if role == "assistant":
+            witness.save_assistant_turn(ev.item.text_content)
+        elif role == "user":
+            witness.save_user_turn(ev.item.text_content)
+
+    @session.on("user_input_transcribed")
+    def _on_user_input_transcribed(ev) -> None:
+        if getattr(ev, "is_final", False):
+            witness.save_user_turn(getattr(ev, "transcript", ""))
 
     # Trigger the persona to greet the user first (system prompt already instructs agent to speak first)
     try:

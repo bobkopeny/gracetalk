@@ -66,7 +66,16 @@ export default function FeedbackPage() {
   const score: number | null = (feedback as any).score ?? null;
   const converted: boolean = (feedback as any).converted ?? false;
   const scoreBreakdown: string = (feedback as any).scoreBreakdown ?? "";
-  const videos: Array<{ topic: string; title: string; url: string }> = (feedback as any).videos ?? [];
+  // YouTube search links for each improvement point (as before Part A).
+  const youtubeSearches: Record<string, string> = (feedback as any).youtubeSearches ?? {};
+  const ytLinks: Array<{ label: string; url: string }> = [
+    ...Object.entries(youtubeSearches).map(([label, query]) => ({
+      label,
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+    })),
+    // Feedback saved during the short-lived "approved videos" test still shows its links.
+    ...(((feedback as any).videos ?? []) as Array<{ title: string; url: string }>).map((v) => ({ label: v.title, url: v.url })),
+  ];
   const kudos: { invitedToChurch?: boolean; offeredBible?: boolean } = (feedback as any).kudos ?? {};
 
   // Level unlock logic
@@ -223,13 +232,13 @@ export default function FeedbackPage() {
                   <div className="prose prose-sm prose-orange max-w-none">
                      <ReactMarkdown>{feedback.improvements}</ReactMarkdown>
                   </div>
-                  {videos.length > 0 && (
+                  {ytLinks.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {videos.map((v) => (
+                      {ytLinks.map((v) => (
                         <a key={v.url} href={v.url} target="_blank" rel="noopener noreferrer">
                           <Button variant="outline" size="sm" className="gap-1.5 text-red-600 border-red-200 hover:bg-red-50 text-xs">
                             <Youtube className="w-3.5 h-3.5" />
-                            {v.title}
+                            {v.label}
                           </Button>
                         </a>
                       ))}
