@@ -162,5 +162,9 @@ export function useFeedback(conversationId: number) {
       return api.conversations.feedback.get.responses[200].parse(await res.json());
     },
     enabled: !!conversationId,
+    // Scoring can still be running when the page opens (it takes a few seconds):
+    // keep checking every 2 seconds for up to about 40 seconds.
+    refetchInterval: (query) =>
+      query.state.data === null && query.state.dataUpdateCount < 20 ? 2000 : false,
   });
 }

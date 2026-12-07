@@ -39,13 +39,16 @@ export default function FeedbackPage() {
   const { id } = useParams();
   const conversationId = Number(id);
 
-  const { data: feedback, isLoading: feedbackLoading, refetch } = useFeedback(conversationId);
+  const { data: feedback, isLoading: feedbackLoading, refetch, dataUpdateCount } = useFeedback(conversationId);
   const { data: conversation } = useConversation(conversationId);
   const { data: persona } = usePersona(conversation?.personaId || 0);
   const { data: progress } = useUserProgress();
   const generateFeedback = useGenerateFeedback();
 
-  if (feedbackLoading) {
+  // Still waiting for the score to finish (checked every 2 seconds for ~40 seconds).
+  const stillScoring = !feedback && !feedbackLoading && dataUpdateCount < 20;
+
+  if (feedbackLoading || stillScoring) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen bg-muted/20 gap-4">
         <Loader2 className="w-10 h-10 text-primary animate-spin" />
@@ -56,8 +59,15 @@ export default function FeedbackPage() {
 
   if (!feedback) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen">
-        <p>Feedback not found.</p>
+      <div className="flex flex-col items-center justify-center min-h-screen gap-3">
+        <p>Feedback isn't ready for this conversation.</p>
+        <Button
+          disabled={generateFeedback.isPending}
+          onClick={() => generateFeedback.mutate({ conversationId }, { onSuccess: () => refetch() })}
+        >
+          {generateFeedback.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+          Get my feedback
+        </Button>
         <Link href="/dashboard"><Button variant="link">Go Home</Button></Link>
       </div>
     );
