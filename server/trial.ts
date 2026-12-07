@@ -4,8 +4,8 @@ import { getSetting, setSetting } from "./accountRoutes";
 
 /**
  * Free trial: every account gets TRIAL_DAYS of full access, no card needed.
- * The clock starts at sign-up — or, for accounts that existed before the trial
- * launched, on the day the trial launched. The owner (ADMIN_USER_ID) is never limited.
+ * The clock starts at sign-up. Accounts that existed before the trial launched, and the
+ * owner (ADMIN_USER_ID), are never limited.
  * The trial belongs to the signed-in account: there is no link or code that grants
  * free access, and the feedback bonus can only be earned once, so access always ends.
  */
@@ -75,7 +75,9 @@ export async function getTrialStatus(user: { id: string; createdAt?: Date | stri
   const startsAt = Math.max(launched, created);
   const feedbackBonus = await hasGivenFeedback(user.id);
   const endsAt = startsAt + (cfg.days + (feedbackBonus ? FEEDBACK_BONUS_DAYS : 0)) * DAY_MS;
-  const owner = isOwner(user.id);
+  // Accounts created before the free trial launched keep their access unchanged.
+  const grandfathered = !!user.createdAt && created < launched;
+  const owner = isOwner(user.id) || grandfathered;
   const msLeft = endsAt - Date.now();
   return {
     days: cfg.days,
@@ -213,8 +215,8 @@ export async function voiceSecondsUsed(userId: string): Promise<number> {
 }
 
 /** How long the next voice call may run, or 0 if the trial's voice minutes are used up. */
-export async function allowedCallSeconds(user: { id: string }): Promise<number> {
-  if (isOwner(user.id)) return MAX_CALL_SECONDS;
+export async function allowedCallSeconds(user: { id: string; createdAt?: Date | string | null }): Promise<number> {
+  if ((await getTrialStatus(user)).exempt) return MAX_CALL_SECONDS;
   const remaining = TRIAL_VOICE_MINUTES * 60 - (await voiceSecondsUsed(user.id));
   return Math.max(0, Math.min(MAX_CALL_SECONDS, remaining));
 }
