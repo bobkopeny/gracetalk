@@ -401,6 +401,36 @@ export function LiveKitVoiceCall({
     if (startCallRef) startCallRef.current = startCall;
   }, [startCall, startCallRef]);
 
+  // Keep the phone's screen on during a voice call. If the screen locks, the browser
+  // pauses the page and the call drops. (Supported in Safari 16.4+ and Chrome.)
+  useEffect(() => {
+    if (!isActive) return;
+    let lock: any = null;
+    let cancelled = false;
+    const request = async () => {
+      try {
+        const wl = (navigator as any).wakeLock;
+        if (wl && document.visibilityState === "visible") {
+          lock = await wl.request("screen");
+          if (cancelled) lock?.release?.().catch(() => {});
+        }
+      } catch {
+        /* not supported or not allowed — the call still works */
+      }
+    };
+    request();
+    // The lock is released when the page is hidden; ask again when it comes back.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") request();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      lock?.release?.().catch(() => {});
+    };
+  }, [isActive]);
+
   const handleDisconnected = useCallback(() => {
     setIsActive(false);
     setToken(null);
