@@ -901,7 +901,7 @@ No preamble, no explanation, just the suggestion.`;
 
     // Explicitly dispatch the named agent to this room
     const dispatchClient = new AgentDispatchClient(livekitUrl, apiKey, apiSecret);
-    await dispatchClient.createDispatch(roomName, "gracetalk-agent");
+    await dispatchClient.createDispatch(roomName, process.env.LIVEKIT_AGENT_NAME || "gracetalk-agent");
 
     const at = new AccessToken(apiKey, apiSecret, { identity, metadata: roomMetadata });
     at.addGrant({ roomJoin: true, room: roomName, canPublish: true, canSubscribe: true });
@@ -1022,7 +1022,7 @@ No preamble, no explanation, just the suggestion.`;
 
     // Explicitly dispatch the named agent to this room (more reliable than AUTO dispatch)
     const dispatchClient = new AgentDispatchClient(livekitUrl, apiKey, apiSecret);
-    await dispatchClient.createDispatch(roomName, "gracetalk-agent");
+    await dispatchClient.createDispatch(roomName, process.env.LIVEKIT_AGENT_NAME || "gracetalk-agent");
 
     const at = new AccessToken(apiKey, apiSecret, {
       identity,

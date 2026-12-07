@@ -299,6 +299,7 @@ if __name__ == "__main__":
     cli.run_app(
         WorkerOptions(
             entrypoint_fnc=entrypoint,
-            agent_name="gracetalk-agent",
+            # Test copies set LIVEKIT_AGENT_NAME so they never pick up live calls.
+            agent_name=os.environ.get("LIVEKIT_AGENT_NAME", "gracetalk-agent"),
         )
     )
