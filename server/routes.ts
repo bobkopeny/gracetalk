@@ -457,12 +457,27 @@ The Witness is the person practicing; the Persona is the character they are talk
 Persona Description: ${persona?.description}.
 Persona Difficulty: ${diffLabel} (${difficulty}/5).
 
+THE GOAL IS A FAITHFUL WITNESS, NOT A CONVERSION. A witness plants seeds and trusts God with
+the results. Score the Witness on faithfulness, not on whether the Persona prayed or believed.
+Never lower the score because the Persona did not convert.
+
+A faithful witness:
+1. Shares a clear gospel message — who Jesus is, our sin, His death and resurrection, and salvation by grace through faith.
+2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending.
+3. Shows genuine interest in the person — listens, remembers what they said, responds to their story.
+4. Asks good questions to understand the person and draw them out.
+5. Shares a personal testimony of what Christ has done.
+6. Uses Scripture appropriately.
+7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond.
+
 Scoring rubric (1–10):
-- 1–2: Ineffective — pushy, ignored persona's concerns, no empathy
-- 3–4: Developing — some good moments but significant missed opportunities
-- 5–6: Competent — solid approach, engaged with persona's concerns
-- 7–8: Strong — excellent empathy, good biblical grounding, meaningful dialogue
-- 9–10: Expert — masterful witnessing, addressed every objection, genuine connection
+- 1–2: Unfaithful or harmful — pushy, disrespectful, or no real gospel content
+- 3–4: Developing — kind but the gospel was unclear or missing, or several elements absent
+- 5–6: Partial — some good elements but missing a clear gospel or an invitation to repentance and faith
+- 7–8: Faithful (PASSING) — clear gospel, considerate and genuinely interested, asked questions, and included testimony and/or Scripture and an invitation to repentance and faith
+- 9–10: Exemplary — all seven elements done well and woven naturally into a caring conversation
+A Witness who covers the seven elements well earns 7 or higher even if the Persona stays unconvinced.
+In scoreBreakdown, name which of the seven elements were present and which were missing.
 
 CONVERSION DETECTION — READ THE FULL TRANSCRIPT CAREFULLY before deciding.
 Set "converted": true if ANY of these appear in the Persona's messages:
@@ -472,7 +487,7 @@ Set "converted": true if ANY of these appear in the Persona's messages:
 - Any statement where the persona gives their life to God or receives Christ as Savior
 - IMPORTANT: If you see prayer language or "Amen" anywhere in the Persona's messages, that IS a conversion. Do NOT set converted to false if the persona prayed.
 
-If converted is true, score MUST be at least 8. A conversion with strong witnessing is a 9 or 10.
+A conversion is cause for rejoicing and kudos, but the score still reflects the faithfulness of the witness.
 If the transcript is empty or very short, set converted to false and score to 1.
 
 SPECIAL KUDOS — look for these relational gestures in the Witness's messages:
@@ -511,13 +526,10 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     let parsedOk = true;
     try { parsed = JSON.parse(raw); } catch { parsedOk = false; parsed = { generalFeedback: raw, strengths: "", improvements: "", biblicalReferences: "", score: null, converted: false }; }
 
-    // The app's own prayer detection (voice agent) is authoritative: if the persona
-    // prayed, the conversation is a conversion and earns at least an 8, as the rubric says.
+    // The app's own prayer detection (voice agent) is authoritative for "converted".
+    // Conversion is celebrated but doesn't change the score — scoring is about faithful witness.
     const fresh = await storage.getConversation(conversationId);
     if (fresh?.converted === true || conversation.converted === true) parsed.converted = true;
-    if (parsedOk && parsed.converted === true && typeof parsed.score === "number" && parsed.score < 8) {
-      parsed.score = 8;
-    }
 
     const feedback = await storage.createFeedback(conversationId, parsedOk ? JSON.stringify(parsed) : raw);
 
@@ -530,9 +542,8 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     if (parsed.score != null) {
       const userId = (req.user as any).id;
       const moodIndex = typeof req.body.moodIndex === "number" ? req.body.moodIndex : undefined;
-      // A level counts as passed only with a score of 7+ AND a conversion.
-      const wasConverted = parsed.converted === true || conversation.converted === true;
-      await storage.upsertUserProgress(userId, conversation.personaId, parsed.score, moodIndex, wasConverted);
+      // A level is passed with a faithful witness (score 7+), whether or not the persona converted.
+      await storage.upsertUserProgress(userId, conversation.personaId, parsed.score, moodIndex);
     }
 
     return { ...feedback, ...parsed };

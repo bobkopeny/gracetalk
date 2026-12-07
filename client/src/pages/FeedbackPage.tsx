@@ -80,8 +80,8 @@ export default function FeedbackPage() {
 
   // Level unlock logic
   const personaDifficulty = (persona?.difficulty ?? 3) as 1 | 2 | 3 | 4 | 5;
-  // Next level unlocks only with a score of 7+ AND a conversion.
-  const passed = score !== null && score >= 7 && converted;
+  // Next level unlocks with a faithful-witness score of 7+ (conversion not required).
+  const passed = score !== null && score >= 7;
   const nextLevel = Math.min(5, personaDifficulty + 1) as 1 | 2 | 3 | 4 | 5;
   const nextLevelConfig = DIFFICULTY_CONFIG[nextLevel];
   const wasAlreadyPassed = (progress ?? []).some(

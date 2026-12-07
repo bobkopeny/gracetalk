@@ -238,9 +238,10 @@ export class DatabaseStorage implements IStorage {
     return feedback;
   }
 
-  async upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, converted = false): Promise<void> {
-    // Passing (which unlocks the next level) needs a score of 7+ AND a conversion.
-    const passedNow = score >= 7 && converted;
+  async upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, _converted = false): Promise<void> {
+    // Passing (which unlocks the next level) needs a faithful-witness score of 7+.
+    // A conversion is not required: the witness plants seeds and trusts God with the results.
+    const passedNow = score >= 7;
     await db
       .insert(userProgress)
       .values({ userId, personaId, bestScore: score, passed: passedNow, attempts: 1, lastMoodIndex: lastMoodIndex ?? null })
