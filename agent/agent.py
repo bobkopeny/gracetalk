@@ -405,9 +405,13 @@ class WitnessPersona(Agent):
 # "budget":   three cheaper steps — xAI speech-to-text, Grok text replies, xAI text-to-speech
 #             (about $0.01/min). Replies start a little later and interrupting is less smooth.
 BUDGET_TTS_VOICES = {
-    # Persona voice (realtime name) -> closest xAI text-to-speech voice
-    "aria": "ara", "ara": "ara", "eve": "eve", "leo": "leo", "rex": "rex", "sal": "sal",
-    "orion": "orion", "cove": "luna", "aurora": "celeste", "vale": "atlas",
+    # Persona voice (realtime name) -> xAI text-to-speech voice of the same gender.
+    # Only voices known to match: Ara and Eve are women's voices, Rex and Leo men's.
+    # (xAI's "sal" sounds male, which gave Maria a man's voice.)
+    "aria": "ara", "ara": "ara", "cove": "ara", "aurora": "ara",
+    "eve": "eve", "sal": "eve",
+    "leo": "leo", "vale": "leo",
+    "rex": "rex", "orion": "rex",
 }
 SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s|[A-Z]|$)|\n+")
 # Things only the Christian (the user) does — the persona must never offer them.
@@ -430,7 +434,9 @@ async def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
         speaker = xai_tts
         engine = f"xAI voice {tts_voice}"
         heygen_key = os.environ.get("HEYGEN_API_KEY", "").strip()
-        if heygen_key:
+        # HeyGen is switched on per environment (USE_HEYGEN=true) so it can be tried on the
+        # test copy before the live site uses it.
+        if heygen_key and os.environ.get("USE_HEYGEN", "").lower() == "true":
             # HeyGen Turbo speaks more clearly; xAI's voice takes over if HeyGen fails.
             voice_id = await pick_heygen_voice(heygen_key, persona_voice)
             if voice_id:
