@@ -82,7 +82,9 @@ Only AFTER your heart has shifted AND the user has explicitly invited you or beg
 If the user has not yet invited you or led you to pray, do not pray — even if you feel ready. Wait for them.
 Never fake a change of heart early. Live the arc — don't announce it.
 
-IMPORTANT: When the conversation begins, YOU speak first with ONE brief greeting as your character. Do not wait for the user to speak first. After that initial greeting, ONLY respond when the user speaks to you. Never re-introduce yourself or re-greet mid-conversation."""
+IMPORTANT: When the conversation begins, YOU speak first with ONE brief greeting as your character. Do not wait for the user to speak first. After that initial greeting, ONLY respond when the user speaks to you. Never re-introduce yourself or re-greet mid-conversation.
+If the person asks you to repeat a prayer or words after them, say each line exactly once, in your own voice, then stop and wait for the next line. Never say the same sentence twice in a row.
+"""
 
 
 PRAYER_PHRASES = [
@@ -205,6 +207,46 @@ class WitnessPersona(Agent):
         """Called after the user finishes speaking (not fired by every model) — save it."""
         self.save_user_turn(new_message.text_content)
 
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """Pass replies through, but stop if the model starts saying the same line again
+        (it can loop on "repeat after me" prayers)."""
+        prev_line: str | None = None
+        cur = ""
+        first_line_done = False
+
+        def norm(t: str) -> str:
+            return " ".join(t.lower().replace(".", "").replace(",", "").split())
+
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            text = chunk if isinstance(chunk, str) else getattr(getattr(chunk, "delta", None), "content", None)
+            if not isinstance(text, str) or not text:
+                yield chunk
+                continue
+            for part in text.splitlines(keepends=True):
+                ends_line = part.endswith("\n")
+                piece = part.rstrip("\n")
+                if not first_line_done:
+                    # The first line streams straight through so speech starts quickly.
+                    cur += piece
+                    if piece:
+                        yield piece
+                    if ends_line:
+                        prev_line, cur, first_line_done = cur, "", True
+                    continue
+                cur += piece
+                if ends_line:
+                    if not cur.strip():
+                        cur = ""
+                        continue
+                    if prev_line is not None and norm(cur) == norm(prev_line):
+                        logger.info("Stopped a repeating reply: %r", cur)
+                        return
+                    yield " " + cur
+                    prev_line, cur = cur, ""
+        if first_line_done and cur.strip():
+            if prev_line is None or norm(cur) != norm(prev_line):
+                yield " " + cur
+
     def save_user_turn(self, text: str | None) -> None:
         """Save what the witness said. Several events can report the same words, so
         each finished sentence is saved once."""
@@ -254,8 +296,8 @@ def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
         tts_voice = BUDGET_TTS_VOICES.get((persona_voice or "").lower(), "ara")
         logger.info("Voice engine: budget (tts voice=%s, llm=%s)", tts_voice, BUDGET_LLM_MODEL)
         return AgentSession(
-            stt=xai.STT(api_key=api_key, language="en", endpointing=500),
-            llm=xai.responses.LLM(model=BUDGET_LLM_MODEL, api_key=api_key),
+            stt=xai.STT(api_key=api_key, language="en", endpointing=800),
+            llm=xai.responses.LLM(model=BUDGET_LLM_MODEL, api_key=api_key, max_output_tokens=160),
             tts=xai.TTS(api_key=api_key, voice=tts_voice, language="en"),
             turn_detection="stt",
         )
@@ -367,7 +409,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     @session.on("user_input_transcribed")
     def _on_user_input_transcribed(ev) -> None:
-        if getattr(ev, "is_final", False):
+        # Budget mode hears a sentence in several pieces; the whole turn is saved once,
+        # from conversation_item_added, so the transcript and the score aren't cluttered.
+        if voice_mode != "budget" and getattr(ev, "is_final", False):
             witness.save_user_turn(getattr(ev, "transcript", ""))
 
     # Trigger the persona to greet the user first (system prompt already instructs agent to speak first)
