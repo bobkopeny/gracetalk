@@ -11,6 +11,7 @@ import { XAI_VOICES } from "@shared/models/persona";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { TrialSurveysPanel } from "@/components/TrialSurveysPanel";
+import { VoiceModeSwitch } from "@/components/VoiceModeSwitch";
 
 function useAdminStats() {
   return useQuery({
@@ -668,6 +669,7 @@ export default function AdminDashboard() {
           </div>
 
 
+          <VoiceModeSwitch />
           <TrialSurveysPanel />
         </div>
       </main>

@@ -236,6 +236,35 @@ class WitnessPersona(Agent):
         self._last_saved_assistant = text
 
 
+# --- Voice engines -----------------------------------------------------------------------
+# "realtime": xAI's all-in-one speech-to-speech voice (most natural, about $0.08/min).
+# "budget":   three cheaper steps — xAI speech-to-text, Grok text replies, xAI text-to-speech
+#             (about $0.01/min). Replies start a little later and interrupting is less smooth.
+BUDGET_TTS_VOICES = {
+    # Persona voice (realtime name) -> closest xAI text-to-speech voice
+    "aria": "ara", "ara": "ara", "eve": "eve", "leo": "leo", "rex": "rex", "sal": "sal",
+    "orion": "orion", "cove": "luna", "aurora": "celeste", "vale": "atlas",
+}
+BUDGET_LLM_MODEL = os.environ.get("BUDGET_LLM_MODEL", "grok-4-1-fast-non-reasoning")
+
+
+def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
+    api_key = os.environ["XAI_API_KEY"]
+    if voice_mode == "budget":
+        tts_voice = BUDGET_TTS_VOICES.get((persona_voice or "").lower(), "ara")
+        logger.info("Voice engine: budget (tts voice=%s, llm=%s)", tts_voice, BUDGET_LLM_MODEL)
+        return AgentSession(
+            stt=xai.STT(api_key=api_key, language="en", endpointing=500),
+            llm=xai.responses.LLM(model=BUDGET_LLM_MODEL, api_key=api_key),
+            tts=xai.TTS(api_key=api_key, voice=tts_voice, language="en"),
+            turn_detection="stt",
+        )
+    logger.info("Voice engine: realtime (voice=%s)", persona_voice)
+    return AgentSession(
+        llm=xai.realtime.RealtimeModel(voice=persona_voice, api_key=api_key),
+    )
+
+
 async def entrypoint(ctx: JobContext) -> None:
     """Entry point called by LiveKit when a participant joins a room."""
     await ctx.connect()
@@ -304,12 +333,8 @@ async def entrypoint(ctx: JobContext) -> None:
         elif role == "assistant":
             initial_ctx.add_message(role="assistant", content=content)
 
-    session = AgentSession(
-        llm=xai.realtime.RealtimeModel(
-            voice=persona_voice,
-            api_key=os.environ["XAI_API_KEY"],
-        ),
-    )
+    voice_mode: str = str(metadata.get("voiceMode") or os.environ.get("VOICE_MODE", "realtime")).lower()
+    session = build_session(voice_mode, persona_voice)
 
     witness = WitnessPersona(
         persona_name,
