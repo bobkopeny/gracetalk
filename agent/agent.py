@@ -135,6 +135,19 @@ ROLE_REMINDER = (
     "in 1 to 3 short sentences."
 )
 
+PRAYER_REMINDER = (
+    "The person is leading you in prayer, one line at a time. Reply with ONLY the words of the line "
+    "they just gave you, said once in your own voice. Do not add thanks, feelings, questions or anything "
+    "else, and do not finish the prayer yourself. Wait for their next line."
+)
+# The user starts leading a prayer.
+PRAYER_START = re.compile(
+    r"pray (this|after me|with me|along)|repeat (this |it )?after me|say (this|it) after me"
+    r"|\bdear (god|lord|jesus|father)\b|^\s*(lord|jesus|father|god),"
+)
+# The user has moved on from leading the prayer.
+PRAYER_END_QUESTION = re.compile(r"how do you feel|what do you think|how was that|how are you feeling")
+
 # --- Voice cost controls -------------------------------------------------------------
 DEFAULT_MAX_CALL_SECONDS = 15 * 60   # longest a single voice conversation may run
 WRAP_UP_WARNING_SECONDS = 2 * 60     # persona mentions time is short this long before the end
@@ -204,6 +217,9 @@ class WitnessPersona(Agent):
         super().__init__(**kwargs)
         self._persona_name = persona_name
         self._character_name = character_name
+        self._praying = False          # the user is leading a prayer line by line
+        self._prayer_line = ""         # the line the user just said
+        self._prayer_turns = 0
         self._conversation_id = conversation_id
         self._last_saved_user: str | None = None
         self._last_saved_assistant: str | None = None
@@ -215,8 +231,23 @@ class WitnessPersona(Agent):
     ) -> None:
         """Called after the user finishes speaking (not fired by every model) — save it,
         and remind the model of its role so it never slips into acting like the Christian."""
-        self.save_user_turn(new_message.text_content)
-        turn_ctx.add_message(role="system", content=ROLE_REMINDER.format(name=self._character_name))
+        text = new_message.text_content or ""
+        self.save_user_turn(text)
+        self._update_prayer_state(text)
+        if self._praying:
+            turn_ctx.add_message(role="system", content=PRAYER_REMINDER)
+        else:
+            turn_ctx.add_message(role="system", content=ROLE_REMINDER.format(name=self._character_name))
+
+    def _update_prayer_state(self, text: str) -> None:
+        low = text.lower()
+        if not self._praying and PRAYER_START.search(low):
+            self._praying, self._prayer_turns = True, 0
+        if self._praying:
+            self._prayer_turns += 1
+            self._prayer_line = text
+            if PRAYER_END_QUESTION.search(low) or self._prayer_turns > 12:
+                self._praying = False
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         """Pass replies through sentence by sentence, with two safety checks:
@@ -226,6 +257,7 @@ class WitnessPersona(Agent):
           on "repeat after me" prayers)."""
         prev: str | None = None
         buf = ""
+        held_back: list[str] = []
 
         def norm(t: str) -> str:
             return " ".join(re.sub(r"[^a-z0-9 ]", " ", t.lower()).split())
@@ -241,7 +273,19 @@ class WitnessPersona(Agent):
             if WITNESS_ROLE_PATTERN.search(n):
                 logger.info("Dropped an out-of-role sentence: %r", sentence)
                 return False
+            if self._praying and not echoes(n, norm(self._prayer_line)):
+                # Being led in prayer: say only the line they gave, nothing extra.
+                logger.info("Dropped an extra sentence during prayer: %r", sentence)
+                held_back.append(sentence.strip())
+                return False
             return True
+
+        def echoes(sentence_n: str, line_n: str) -> bool:
+            words = sentence_n.split()
+            line_words = set(line_n.split())
+            if not words:
+                return False
+            return sum(w in line_words for w in words) / len(words) >= 0.6
 
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             text = chunk if isinstance(chunk, str) else getattr(getattr(chunk, "delta", None), "content", None)
@@ -264,6 +308,13 @@ class WitnessPersona(Agent):
             verdict = ok(buf)
             if verdict:
                 yield (" " if prev is not None else "") + buf.strip()
+        if self._praying and prev is None and held_back:
+            # Nothing in the reply echoed their words, so they weren't really leading a
+            # prayer line — say the reply normally and leave prayer mode.
+            self._praying = False
+            yield " ".join(held_back)
+        if self._praying and re.search(r"\bamen\b", self._prayer_line.lower()):
+            self._praying = False
 
     def save_user_turn(self, text: str | None) -> None:
         """Save what the witness said. Several events can report the same words, so
