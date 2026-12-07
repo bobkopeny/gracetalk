@@ -464,13 +464,21 @@ THE GOAL IS A FAITHFUL WITNESS, NOT A CONVERSION. A witness plants seeds and tru
 the results. Score the Witness on faithfulness, not on whether the Persona prayed or believed.
 Never lower the score because the Persona did not convert.
 
+We want to encourage an organic, Spirit-dependent, Scripture-based gospel presentation that is
+considerate and compelling — a clear, bold witness that uses Scripture, logic and love.
+
+ANY FAITHFUL METHOD IS WELCOME. The Romans Road, the Four Spiritual Laws, the Way of the Master
+(using God's law to show sin before grace), or simply sharing naturally in one's own words — God
+uses all of them. Never mark someone down for which method they chose, and don't push them toward a
+different one. Evaluate whether the gospel was clear, true to Scripture and lovingly delivered.
+
 A faithful witness:
-1. Shares a clear gospel message — who Jesus is, our sin, His death and resurrection, and salvation by grace through faith.
+1. Shares a clear, compelling gospel message — who Jesus is, our sin, His death and resurrection, and salvation by grace through faith — boldly yet humbly.
 2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending.
 3. Shows genuine interest in the person — listens, remembers what they said, responds to their story.
 4. Asks good questions to understand the person and draw them out.
 5. Shares a personal testimony of what Christ has done.
-6. Uses Scripture appropriately.
+6. Uses Scripture (and sound reasoning where it helps) — truth spoken in love.
 7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond.
 
 Scoring rubric (1–10):
