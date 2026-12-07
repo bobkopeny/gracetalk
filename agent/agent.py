@@ -143,8 +143,16 @@ PRAYER_REMINDER = (
 )
 # The user starts leading a prayer.
 PRAYER_START = re.compile(
-    r"pray (this|after me|with me|along)|repeat (this |it )?after me|say (this|it) after me"
-    r"|\bdear (god|lord|jesus|father)\b|^\s*(lord|jesus|father|god),"
+    # Only when they actually begin praying (addressing God), not when they invite
+    # ("Would you like to pray with me?").
+    r"\b(dear|oh|o) (god|lord|jesus|father|heavenly father)\b"
+    r"|^\s*(lord|jesus|father|god|heavenly father)\s*,"
+)
+# Invitations and questions to the persona are answered, never repeated as prayer lines.
+INVITATION = re.compile(
+    r"\bwould you (like|be willing|want)\b|\bare you (willing|ready|open)\b|\bdo you want\b"
+    r"|\b(repeat|say|pray) (a|this|the) (simple )?prayer\b|\bpray with me\b|\bcan we pray\b"
+    r"|\bhow do you feel\b|\bwhat do you think\b"
 )
 # A reply where the persona starts praying by itself.
 SELF_PRAYER = re.compile(r"^(dear |oh )?(lord|jesus|god|father|heavenly father)\b|\bi (am|m) a sinner\b|\bforgive me\b|\bcome into my (heart|life)\b|\bamen\b")
@@ -254,6 +262,10 @@ class WitnessPersona(Agent):
 
     def _update_prayer_state(self, text: str) -> None:
         low = text.lower()
+        if INVITATION.search(low) and not PRAYER_START.search(low):
+            # An invitation or question — answer it normally; it isn't a line to repeat.
+            self._praying = False
+            return
         if not self._praying and PRAYER_START.search(low):
             self._praying, self._prayer_turns = True, 0
             self._prayer_echoes, self._prayer_misses = 0, 0
