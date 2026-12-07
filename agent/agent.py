@@ -29,6 +29,8 @@ from livekit.agents import (
     cli,
 )
 from livekit.agents import llm as agent_llm
+from livekit.agents import tokenize
+from livekit.agents import tts as agent_tts
 from livekit.plugins import xai
 
 load_dotenv()
@@ -377,7 +379,12 @@ def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
         return AgentSession(
             stt=xai.STT(api_key=api_key, language="en", endpointing=800),
             llm=xai.responses.LLM(model=BUDGET_LLM_MODEL, api_key=api_key, max_output_tokens=160),
-            tts=xai.TTS(api_key=api_key, voice=tts_voice, language="en"),
+            # Speak one whole sentence at a time. Feeding the voice word by word made it
+            # mispronounce simple words (e.g. "why" for "my") and repeat them.
+            tts=agent_tts.StreamAdapter(
+                tts=xai.TTS(api_key=api_key, voice=tts_voice, language="en", text_normalization=True),
+                sentence_tokenizer=tokenize.basic.SentenceTokenizer(),
+            ),
             turn_detection="stt",
         )
     logger.info("Voice engine: realtime (voice=%s)", persona_voice)
