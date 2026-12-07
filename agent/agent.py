@@ -497,7 +497,7 @@ async def entrypoint(ctx: JobContext) -> None:
         elif role == "assistant":
             initial_ctx.add_message(role="assistant", content=content)
 
-    voice_mode: str = str(metadata.get("voiceMode") or os.environ.get("VOICE_MODE", "realtime")).lower()
+    voice_mode: str = str(metadata.get("voiceMode") or os.environ.get("VOICE_MODE", "budget")).lower()
     session = build_session(voice_mode, persona_voice)
 
     witness = WitnessPersona(

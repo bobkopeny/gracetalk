@@ -696,7 +696,7 @@ No preamble, no explanation, just the suggestion.`;
 
   // Owner switch between the natural (realtime) voice and the cheaper (budget) voice.
   app.get("/api/admin/voice-mode", requireAdmin, async (_req, res) => {
-    res.json({ mode: await getSetting<string>("voice_mode", "realtime") });
+    res.json({ mode: await getSetting<string>("voice_mode", "budget") });
   });
   app.put("/api/admin/voice-mode", requireAdmin, async (req, res) => {
     const mode = req.body?.mode === "budget" ? "budget" : "realtime";
@@ -1128,7 +1128,7 @@ No preamble, no explanation, just the suggestion.`;
       conversationId: conversation.id,
       messages: messageHistory,
       maxCallSeconds,
-      voiceMode: await getSetting<string>("voice_mode", "realtime"),
+      voiceMode: await getSetting<string>("voice_mode", "budget"),
     });
 
     // Create the room with metadata so the agent can read it via ctx.room.metadata

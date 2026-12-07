@@ -18,7 +18,7 @@ export function VoiceModeSwitch() {
 
   useEffect(() => {
     fetch("/api/admin/voice-mode", { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : { mode: "realtime" }))
+      .then((r) => (r.ok ? r.json() : { mode: "budget" }))
       .then((d) => setMode(d.mode));
   }, []);
 
