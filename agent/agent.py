@@ -33,6 +33,8 @@ from livekit.agents import tokenize
 from livekit.agents import tts as agent_tts
 from livekit.plugins import xai
 
+from heygen_tts import HeyGenTTS, pick_heygen_voice
+
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO)
@@ -156,6 +158,7 @@ INVITATION = re.compile(
 )
 # A reply where the persona starts praying by itself.
 SELF_PRAYER = re.compile(r"^(dear |oh )?(lord|jesus|god|father|heavenly father)\b|\bi (am|m) a sinner\b|\bforgive me\b|\bcome into my (heart|life)\b|\bamen\b")
+USE_RESPELLINGS = True  # only the xAI voice needs respelled words
 # Words the budget voice says wrong, respelled so they sound right (speech only; the transcript keeps the real word).
 PRONUNCIATIONS = {
     r"\bBibles\b": "Bybuls",
@@ -359,7 +362,7 @@ class WitnessPersona(Agent):
         """Respell a few words the budget voice mispronounces (speech only)."""
         async def respelled():
             async for chunk in text:
-                for pattern, spoken in PRONUNCIATIONS.items():
+                for pattern, spoken in (PRONUNCIATIONS.items() if USE_RESPELLINGS else ()):
                     chunk = re.sub(pattern, spoken, chunk)
                 yield chunk
 
@@ -419,18 +422,32 @@ WITNESS_ROLE_PATTERN = re.compile(
 BUDGET_LLM_MODEL = os.environ.get("BUDGET_LLM_MODEL", "grok-4-1-fast-non-reasoning")
 
 
-def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
+async def build_session(voice_mode: str, persona_voice: str) -> AgentSession:
     api_key = os.environ["XAI_API_KEY"]
     if voice_mode == "budget":
         tts_voice = BUDGET_TTS_VOICES.get((persona_voice or "").lower(), "ara")
-        logger.info("Voice engine: budget (tts voice=%s, llm=%s)", tts_voice, BUDGET_LLM_MODEL)
+        xai_tts = xai.TTS(api_key=api_key, voice=tts_voice, language="en", text_normalization=True)
+        speaker = xai_tts
+        engine = f"xAI voice {tts_voice}"
+        heygen_key = os.environ.get("HEYGEN_API_KEY", "").strip()
+        if heygen_key:
+            # HeyGen Turbo speaks more clearly; xAI's voice takes over if HeyGen fails.
+            voice_id = await pick_heygen_voice(heygen_key, persona_voice)
+            if voice_id:
+                speaker = agent_tts.FallbackAdapter(
+                    [HeyGenTTS(api_key=heygen_key, voice_id=voice_id), xai_tts], sample_rate=24000
+                )
+                engine = f"HeyGen voice {voice_id} (xAI backup)"
+        global USE_RESPELLINGS
+        USE_RESPELLINGS = speaker is xai_tts
+        logger.info("Voice engine: budget (%s, llm=%s)", engine, BUDGET_LLM_MODEL)
         return AgentSession(
             stt=xai.STT(api_key=api_key, language="en", endpointing=800),
             llm=xai.responses.LLM(model=BUDGET_LLM_MODEL, api_key=api_key, max_output_tokens=160),
             # Speak one whole sentence at a time. Feeding the voice word by word made it
             # mispronounce simple words (e.g. "why" for "my") and repeat them.
             tts=agent_tts.StreamAdapter(
-                tts=xai.TTS(api_key=api_key, voice=tts_voice, language="en", text_normalization=True),
+                tts=speaker,
                 sentence_tokenizer=tokenize.basic.SentenceTokenizer(),
             ),
             turn_detection="stt",
@@ -510,7 +527,7 @@ async def entrypoint(ctx: JobContext) -> None:
             initial_ctx.add_message(role="assistant", content=content)
 
     voice_mode: str = str(metadata.get("voiceMode") or os.environ.get("VOICE_MODE", "budget")).lower()
-    session = build_session(voice_mode, persona_voice)
+    session = await build_session(voice_mode, persona_voice)
 
     witness = WitnessPersona(
         persona_name,
