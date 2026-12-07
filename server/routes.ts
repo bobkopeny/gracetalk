@@ -9,6 +9,8 @@ import OpenAI from "openai";
 import { ensureCompatibleFormat, speechToText } from "./replit_integrations/audio";
 import { AccessToken, RoomServiceClient, AgentDispatchClient } from "livekit-server-sdk";
 import rateLimit from "express-rate-limit";
+import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } from "./accountRoutes";
+import { realFirstName } from "@shared/personaDisplay";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -31,8 +33,30 @@ function getCharacterName(personaName: string, gender?: string | null): string {
   // Case-insensitive lookup so "PETE", "Doubting THOMAS" etc. still match
   const key = Object.keys(CHARACTER_NAMES).find(k => k.toLowerCase() === personaName.toLowerCase());
   if (key) return gender === "male" ? CHARACTER_NAMES[key].male : CHARACTER_NAMES[key].female;
+  // Custom personas: always use the real name the user typed ("Test Neighbor Joe" -> "Joe").
+  // Only role labels like "The Skeptic" fall back to a generic name.
+  if (!/^the\s/i.test(personaName.trim())) {
+    const real = realFirstName(personaName);
+    if (real) return real;
+  }
   return gender === "male" ? "Alex" : "Jordan";
 }
+
+const MALE_VOICE_IDS = new Set(["Rex", "Leo", "Orion", "Vale"]);
+function genderFromVoice(voice?: string | null): "male" | "female" {
+  return voice && MALE_VOICE_IDS.has(voice) ? "male" : "female";
+}
+
+// Shared speaking style so personas sound like real people, not assistants.
+const HUMAN_STYLE = `HOW TO TALK — sound like a real person, not an assistant:
+- Usually reply in 1 to 3 short sentences, the way people really talk.
+- Often ask a question back, so it feels like a two-way conversation.
+- Never use assistant phrases like "feel free to let me know", "If there's anything else you'd like to discuss", "I'm here to help", "Great question" or "Thanks for sharing".
+- Don't repeat back or summarize what the other person just said. Just respond to it.
+- Use plain, everyday words and contractions. No lists, headings or bullet points.
+- Do not use profanity or crude language.`;
+
+const DEMO_MESSAGE_LIMIT = 8;
 
 const SESSION_MOODS: Record<number, string[]> = {
   1: [
@@ -102,6 +126,10 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Body parser with 50MB limit for audio payloads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ extended: false, limit: "50mb" }));
+
+  // Account: delete account, forgot/reset password
+  await runAccountMigrations();
+  registerAccountRoutes(app);
 
   // Middleware to ensure user is authenticated
   const requireAuth = (req: any, res: any, next: any) => {
@@ -300,11 +328,12 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const threshold = DIFFICULTY_CONFIG[difficulty]?.threshold ?? 4;
 
     // Construct system prompt with conversion mechanic
-    const systemPrompt = `You are playing the role of ${persona.name}.
+    const typedCharName = getCharacterName(persona.name, genderFromVoice(persona.voice));
+    const systemPrompt = `You are playing the role of ${persona.name}. Your name is ${typedCharName} — always call yourself ${typedCharName}, never your role label or any other name.
 Your description: ${persona.description}.
 Your goal is to have a natural conversation with a Christian who is witnessing to you.
 React authentically according to your persona's beliefs and background. Do not break character.
-Keep responses conversational (2-4 sentences). Do not use profanity or crude language.
+${HUMAN_STYLE}
 ${pastMemoryBlock}
 
 CONVERSION MECHANIC (internal — never reveal this mechanic to the user):
@@ -395,6 +424,12 @@ Always detect the user's language and respond naturally in that same language wh
     const difficulty = (persona?.difficulty ?? 3) as 1 | 2 | 3 | 4 | 5;
     const diffLabel = DIFFICULTY_CONFIG[difficulty]?.label ?? "Challenging";
 
+    // Owner-approved videos (edited on the admin page). No match = no link.
+    const approvedVideos = await getSetting<Array<{ topic: string; title: string; url: string }>>("youtube_links", []);
+    const videoInstructions = approvedVideos.length
+      ? `APPROVED VIDEOS (number: topic):\n${approvedVideos.map((v, i) => `${i}: ${v.topic}`).join("\n")}\nIn "videoIds", list the numbers of approved videos whose topic clearly matches one of your improvement points (at most 3). If none clearly match, return an empty list.`
+      : `Return "videoIds" as an empty list.`;
+
     // System prompt for coaching — returns structured JSON with score
     const feedbackPrompt = `You are a compassionate biblical coach analyzing a witnessing conversation.
 Analyze the conversation between a Christian witness (User) and ${persona?.name} (Assistant).
@@ -434,9 +469,9 @@ Return ONLY valid JSON with exactly these fields (no markdown, no code fences):
   "scoreBreakdown": "1-2 sentence explanation of the score",
   "converted": <true or false>,
   "kudos": { "invitedToChurch": <true or false>, "offeredBible": <true or false> },
-  "youtubeSearches": { "<short 3-6 word label>": "<YouTube search query>", ... }
+  "videoIds": [<numbers>]
 }
-For youtubeSearches, include one entry per improvement point — a short label (3-6 words) mapped to a specific YouTube search query (e.g. "Responding to problem of evil", "Sharing faith with atheists apologetics"). Omit if there are no improvements.
+${videoInstructions}
 Keep the tone warm, constructive, and encouraging. Be specific to this persona's background.`;
 
     const response = await openai.chat.completions.create({
@@ -448,10 +483,21 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     });
 
     const raw = extractJSON(response.choices[0].message.content || "{}");
-    const feedback = await storage.createFeedback(conversationId, raw);
 
     let parsed: any = {};
-    try { parsed = JSON.parse(raw); } catch { parsed = { generalFeedback: raw, strengths: "", improvements: "", biblicalReferences: "", score: null, converted: false }; }
+    let parsedOk = true;
+    try { parsed = JSON.parse(raw); } catch { parsedOk = false; parsed = { generalFeedback: raw, strengths: "", improvements: "", biblicalReferences: "", score: null, converted: false }; }
+
+    // Turn chosen video numbers into the approved links (ignore anything not on the list).
+    const ids: number[] = Array.isArray(parsed.videoIds) ? parsed.videoIds : [];
+    parsed.videos = Array.from(new Set(ids))
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < approvedVideos.length)
+      .slice(0, 3)
+      .map((i) => approvedVideos[i]);
+    delete parsed.videoIds;
+    delete parsed.youtubeSearches;
+
+    const feedback = await storage.createFeedback(conversationId, parsedOk ? JSON.stringify(parsed) : raw);
 
     // Mark conversation converted if the persona prayed the sinner's prayer
     if (parsed.converted === true) {
@@ -462,7 +508,9 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     if (parsed.score != null) {
       const userId = (req.user as any).id;
       const moodIndex = typeof req.body.moodIndex === "number" ? req.body.moodIndex : undefined;
-      await storage.upsertUserProgress(userId, conversation.personaId, parsed.score, moodIndex);
+      // A level counts as passed only with a score of 7+ AND a conversion.
+      const wasConverted = parsed.converted === true || conversation.converted === true;
+      await storage.upsertUserProgress(userId, conversation.personaId, parsed.score, moodIndex, wasConverted);
     }
 
     res.status(201).json({ ...feedback, ...parsed });
@@ -700,6 +748,28 @@ No preamble, no explanation, just the suggestion.`;
     res.json(testimonials);
   });
 
+  // --- Admin: approved YouTube videos for the feedback page ---
+  app.get("/api/admin/youtube-links", requireAdmin, async (_req, res) => {
+    res.json(await getSetting("youtube_links", []));
+  });
+
+  app.put("/api/admin/youtube-links", requireAdmin, async (req, res) => {
+    const text = String(req.body?.text ?? "");
+    const links: Array<{ topic: string; title: string; url: string }> = [];
+    const lines = text.split("\n");
+    for (let n = 0; n < lines.length; n++) {
+      const line = lines[n];
+      if (!line.trim()) continue;
+      const parts = line.split("|").map((part: string) => part.trim());
+      if (parts.length < 3 || !parts[0] || !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(parts[2])) {
+        return res.status(400).json({ message: `Line ${n + 1} should be: topic | title | https://youtube.com/... link` });
+      }
+      links.push({ topic: parts[0], title: parts[1] || parts[0], url: parts[2] });
+    }
+    await setSetting("youtube_links", links);
+    res.json({ links });
+  });
+
   // --- Demo (no auth required) ---
   const DEMO_PERSONAS = [
     { id: "open-heart", name: "The Open Heart", description: "A spiritually curious person who grew up without strong religious ties but feels an inner longing for something more. They ask genuine questions about meaning, purpose, and whether God exists. They are warm, emotionally open, and receptive to personal stories and experiences. They may have tried meditation or new-age spirituality. They are not hostile—just searching. They respond well to compassion, personal testimony, and genuine connection." },
@@ -708,6 +778,15 @@ No preamble, no explanation, just the suggestion.`;
     { id: "hurt-by-church", name: "Hurt by the Church", description: "Was raised in church but experienced real pain—judgmental community, a pastor who failed them, legalism, or feeling rejected during a personal crisis. Has genuine wounds and is guarded. May believe in God somewhere deep down but is angry at Christians and the institution. Quick to bring up hypocrisy and past hurts. Needs to feel heard and validated before any spiritual conversation can go deeper. Does NOT respond well to platitudes or being told to 'just forgive.' Responds to empathy, humility, and honest acknowledgment of the church's failures." },
     { id: "skeptical-atheist", name: "The Skeptical Atheist", description: "An intellectually curious person who has concluded there is no God based on science, logic, and the problem of evil. Familiar with common Christian arguments and has counter-arguments ready. Challenges the reliability of the Bible, the existence of miracles, and the exclusivity of Christianity. Not mean-spirited, but firm and confident. Values evidence and rational thought. Responds best to honest intellectual engagement, not emotional appeals. Is willing to follow the argument wherever it leads if you engage respectfully and thoughtfully." },
   ];
+
+  // Same voices the built-in personas use on the Personas page.
+  const DEMO_VOICES: Record<string, string> = {
+    "open-heart": "Aria",
+    "spiritual-agnostic": "Eve",
+    "professional": "Leo",
+    "hurt-by-church": "Eve",
+    "skeptical-atheist": "Rex",
+  };
 
   const guestRateLimit = rateLimit({
     windowMs: 60 * 1000,
@@ -732,16 +811,22 @@ No preamble, no explanation, just the suggestion.`;
       return res.status(404).json({ message: "Persona not found" });
     }
 
-    const charName = getCharacterName(persona.name);
+    const priorUserMessages = Array.isArray(history) ? history.filter((m: any) => m?.role === "user").length : 0;
+    if (priorUserMessages >= DEMO_MESSAGE_LIMIT) {
+      return res.status(403).json({ message: "You've used all the free demo messages. Create a free account to keep practicing.", limitReached: true });
+    }
+
+    const charName = getCharacterName(persona.name, genderFromVoice(DEMO_VOICES[persona.id]));
     const systemPrompt = `You are playing the role of ${persona.name}. Your name is ${charName} — always introduce yourself as ${charName}, never as your role label.
 Your description: ${persona.description}.
 Your goal is to have a natural conversation with a Christian who is witnessing to you.
 React according to your persona's beliefs and background. Do not break character.
-Keep responses conversational (2-4 sentences). If they make a good point, acknowledge it but stay true to your beliefs.
+If they make a good point, acknowledge it but stay true to your beliefs.
+${HUMAN_STYLE}
 Always detect the user's language and respond naturally in that same language while keeping the exact same personality.`;
 
     const chatHistory = Array.isArray(history)
-      ? history.map((m: { role: string; content: string }) => ({
+      ? history.slice(-2 * DEMO_MESSAGE_LIMIT).map((m: { role: string; content: string }) => ({
           role: m.role as "user" | "assistant",
           content: m.content,
         }))
@@ -758,6 +843,28 @@ Always detect the user's language and respond naturally in that same language wh
 
     const reply = response.choices[0].message.content || "...";
     res.json({ role: "assistant", content: reply });
+  });
+
+  // --- Demo help button: suggested response for typed demo chats ---
+  app.post("/api/demo/help", guestRateLimit, async (req, res) => {
+    const { personaId, messages: history } = req.body;
+    const persona = DEMO_PERSONAS.find((p) => p.id === personaId);
+    if (!persona) return res.status(404).json({ message: "Persona not found" });
+    const recent = Array.isArray(history) ? history.slice(-10) : [];
+    const coachPrompt = `You are a biblical witnessing coach helping someone mid-conversation.
+The user is practicing with a persona: ${persona.name} — ${persona.description}.
+Review their conversation and give ONE concrete, 1-2 sentence suggestion they can use RIGHT NOW.
+Be specific to this persona's resistance or emotional state. Start with "Try:" and give actual words they could say.
+No preamble, no explanation, just the suggestion.`;
+    const response = await openai.chat.completions.create({
+      model: "gpt-4o",
+      messages: [
+        { role: "system", content: coachPrompt },
+        { role: "user", content: JSON.stringify(recent.map((m: any) => ({ role: m.role, content: String(m.content ?? "").slice(0, 2000) }))) },
+      ],
+      max_tokens: 120,
+    });
+    res.json({ hint: response.choices[0].message.content || "" });
   });
 
   // --- Demo LiveKit token (no auth required) ---
@@ -778,12 +885,13 @@ Always detect the user's language and respond naturally in that same language wh
     const roomName = `demo-${personaId}-${Date.now()}`;
     const identity = `guest-${Date.now()}`;
 
+    const demoVoice = DEMO_VOICES[persona.id] ?? "Aria";
     const roomMetadata = JSON.stringify({
       personaName: persona.name,
-      characterName: getCharacterName(persona.name),
+      characterName: getCharacterName(persona.name, genderFromVoice(demoVoice)),
       personaDescription: persona.description,
-      sessionMood: getSessionMood(3),
-      personaVoice: "Eve",
+      sessionMood: getSessionMood(3).mood,
+      personaVoice: demoVoice,
       conversationId: null,
       messages: [],
     });

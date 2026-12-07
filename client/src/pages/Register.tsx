@@ -106,6 +106,12 @@ export default function Register() {
             <p className="text-sm text-destructive text-center">{error}</p>
           )}
 
+          <p className="text-xs text-muted-foreground text-center">
+            By creating an account you agree to our{" "}
+            <Link href="/terms" className="text-primary underline">Terms of Use</Link> and{" "}
+            <Link href="/privacy" className="text-primary underline">Privacy Policy</Link>.
+          </p>
+
           <Button type="submit" className="w-full" disabled={isLoading}>
             {isLoading ? "Creating account..." : "Create Account"}
           </Button>

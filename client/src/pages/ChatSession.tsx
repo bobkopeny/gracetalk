@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Loader2, Phone, ArrowLeft, CheckCircle2, Send, Keyboard, RefreshCw, BarChart2 } from "lucide-react";
 import { LiveKitVoiceCall } from "@/components/LiveKitVoiceCall";
 import { Link } from "wouter";
+import { PersonaAvatar } from "@/components/PersonaAvatar";
+import { useAiConsent, AiConsentScreen } from "@/components/AiConsent";
+import { Lightbulb, HelpCircle, X } from "lucide-react";
 
 export default function ChatSession() {
   const { id } = useParams();
@@ -25,6 +28,31 @@ export default function ChatSession() {
   const [input, setInput] = useState("");
   const moodIndexRef = useRef<number | undefined>(undefined);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const { consented, agree } = useAiConsent();
+  const [hint, setHint] = useState<string | null>(null);
+  const [hintLoading, setHintLoading] = useState(false);
+
+  // Help button in typed chats: puts a suggested response in the message box to edit before sending.
+  const handleTypedHelp = async () => {
+    setHintLoading(true);
+    try {
+      const res = await fetch(`/api/conversations/${conversationId}/help`, { method: "POST", credentials: "include" });
+      const data = await res.json();
+      const suggestion = String(data.hint ?? "")
+        .replace(/^\s*try:\s*/i, "")
+        .trim()
+        .replace(/^["“”']+|["“”']+$/g, "")
+        .trim();
+      if (suggestion) {
+        setInput(suggestion);
+        setHint("Suggestion added to your message box — edit it, then tap send.");
+      }
+    } catch {
+      setHint("Couldn't get a suggestion right now. Please try again.");
+    } finally {
+      setHintLoading(false);
+    }
+  };
 
   const handleActiveChange = (active: boolean) => {
     setCallActive(active);
@@ -64,6 +92,7 @@ export default function ChatSession() {
     const text = input.trim();
     if (!text || sendMessage.isPending) return;
     setInput("");
+    setHint(null);
     sendMessage.mutate({ conversationId, content: text });
   };
 
@@ -95,9 +124,7 @@ export default function ChatSession() {
           <Button variant="ghost" size="icon" onClick={() => setLocation("/history")}>
             <ArrowLeft className="w-4 h-4" />
           </Button>
-          <div className="w-10 h-10 rounded-full bg-teal-100 flex items-center justify-center text-teal-700 font-bold shrink-0">
-            {persona?.name?.[0] ?? "?"}
-          </div>
+          <PersonaAvatar name={persona?.name} />
           <div className="flex-1 min-w-0">
             <p className="font-bold text-foreground leading-none truncate">{persona?.name}</p>
             <p className="text-xs text-muted-foreground mt-0.5">
@@ -149,6 +176,11 @@ export default function ChatSession() {
     );
   }
 
+  // ── One-time AI notice before the first conversation ──────────────────────
+  if (!consented) {
+    return <AiConsentScreen onAgree={agree} onCancel={() => setLocation("/dashboard")} />;
+  }
+
   // ── Text mode UI ──────────────────────────────────────────────────────────
   if (textMode) {
     return (
@@ -160,9 +192,7 @@ export default function ChatSession() {
           <Button variant="ghost" size="icon" className="shrink-0" onClick={() => setTextMode(false)}>
             <ArrowLeft className="w-4 h-4" />
           </Button>
-          <div className="w-10 h-10 rounded-full bg-teal-100 flex items-center justify-center text-teal-700 font-bold shrink-0">
-            {persona?.name?.[0] ?? "?"}
-          </div>
+          <PersonaAvatar name={persona?.name} />
           <div className="flex-1 min-w-0">
             <p className="font-bold text-foreground leading-none truncate">{persona?.name}</p>
             <p className="text-xs text-muted-foreground mt-0.5">Text Chat</p>
@@ -215,8 +245,25 @@ export default function ChatSession() {
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Suggested response */}
+        <div className="shrink-0 border-t border-border bg-card px-3 pt-2 flex justify-center">
+          <Button variant="outline" size="sm" className="gap-2" onClick={handleTypedHelp} disabled={hintLoading || sendMessage.isPending}>
+            {hintLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <HelpCircle className="w-4 h-4" />}
+            Tap for a suggested response
+          </Button>
+        </div>
+        {hint && (
+          <div className="shrink-0 bg-amber-50 border-t border-amber-200 px-4 py-2 flex items-start gap-2">
+            <Lightbulb className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+            <p className="text-xs text-amber-800 flex-1">{hint}</p>
+            <button onClick={() => setHint(null)} className="text-amber-400 hover:text-amber-600" aria-label="Dismiss">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Input */}
-        <div className="shrink-0 border-t border-border bg-card p-3 flex gap-2">
+        <div className="shrink-0 bg-card p-3 flex gap-2">
           <input
             autoFocus
             className="flex-1 rounded-full border border-border bg-background px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
@@ -265,9 +312,7 @@ export default function ChatSession() {
         >
           <ArrowLeft className="w-4 h-4" />
         </Button>
-        <div className="w-10 h-10 rounded-full bg-teal-100 flex items-center justify-center text-teal-700 font-bold shrink-0">
-          {persona?.name?.[0] ?? "?"}
-        </div>
+        <PersonaAvatar name={persona?.name} />
         <div className="flex-1 min-w-0">
           <p className="font-bold text-foreground leading-none truncate">{persona?.name}</p>
           <p className="text-xs text-muted-foreground mt-0.5">Practice Session</p>

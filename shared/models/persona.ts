@@ -72,19 +72,46 @@ const FEMALE_NAMES = new Set([
   "eve","ara","aura","faith","hope","grace","joy","rue",
 ]);
 
-const MALE_TITLES = ["mr","sir","uncle","brother","bro","pastor","reverend","father","deacon","elder"];
-const FEMALE_TITLES = ["ms","mrs","miss","aunt","sister","sis","mother","mom"];
+const MALE_NAMES = new Set([
+  "joe","joey","joseph","john","johnny","jack","james","jim","jimmy","bob","bobby","robert","rob","bill","billy","william","will",
+  "mike","michael","dave","david","dan","danny","daniel","tom","tommy","thomas","tim","timothy","steve","steven","stephen",
+  "mark","matt","matthew","paul","peter","pete","luke","andrew","andy","chris","christopher","ken","kenny","kevin","brian",
+  "gary","larry","jerry","terry","frank","fred","george","harry","henry","ed","eddie","edward","greg","gregory","jeff","jeffrey",
+  "jason","josh","joshua","justin","ryan","eric","scott","sean","shawn","tony","anthony","ray","raymond","richard","rick","ricky",
+  "ron","ronald","don","donald","doug","douglas","carl","charles","charlie","chuck","nick","nathan","nate","ethan","noah","liam",
+  "logan","lucas","mason","jacob","jake","adam","aaron","alex","alexander","sam","samuel","ben","benjamin","isaac","caleb","jonah",
+  "elijah","gabriel","marcus","derek","dylan","tyler","brandon","kyle","zach","zachary","jose","juan","carlos","luis","miguel",
+  "pedro","jorge","diego","antonio","manuel","omar","ahmed","mohammed","muhammad","ali","hassan","raj","ravi","arjun","wei",
+  "hiroshi","kenji","phil","philip","walter","wayne","roy","russell","randy","howard","harold","arthur","albert","ralph","eugene",
+  "vince","victor","leo","leon","oscar","oliver","owen","kurt","keith","neil","glen","glenn","dean","dale","clint","bruce","todd",
+]);
+
+// Label words to skip when looking for the real first name ("Test Neighbor Joe" -> "joe").
+const NAME_SKIP_WORDS = new Set([
+  "the","test","my","our","a","an","neighbor","neighbour","coworker","co-worker","friend","boss","cousin","classmate","roommate","old","new",
+]);
+
+const MALE_TITLES = ["mr","sir","uncle","brother","bro","pastor","reverend","father","deacon","elder","dad","grandpa","grandfather","son","husband"];
+const FEMALE_TITLES = ["ms","mrs","miss","aunt","auntie","sister","sis","mother","mom","grandma","grandmother","daughter","wife"];
 
 export function detectGenderFromName(name: string): "female" | "male" {
-  const lower = name.toLowerCase();
-  const words = lower.split(/[\s,]+/);
+  const words = name.toLowerCase().replace(/[.]/g, "").split(/[\s,]+/).filter(Boolean);
 
+  // 1. The first real name decides (skip labels like Test, My, Neighbor, Uncle, Aunt).
+  const realName = words.find(w => !NAME_SKIP_WORDS.has(w) && !MALE_TITLES.includes(w) && !FEMALE_TITLES.includes(w));
+  if (realName) {
+    if (FEMALE_NAMES.has(realName)) return "female";
+    if (MALE_NAMES.has(realName)) return "male";
+  }
+  // 2. Otherwise use a title such as Uncle / Aunt / Mr / Mrs.
   for (const w of words) {
     if (MALE_TITLES.includes(w)) return "male";
     if (FEMALE_TITLES.includes(w)) return "female";
   }
+  // 3. Any other known name in the text.
   for (const w of words) {
     if (FEMALE_NAMES.has(w)) return "female";
+    if (MALE_NAMES.has(w)) return "male";
   }
   // Default to female if no signal found
   return "female";

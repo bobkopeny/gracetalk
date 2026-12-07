@@ -32,7 +32,7 @@ export interface IStorage {
   getFeedback(conversationId: number): Promise<Feedback | undefined>;
 
   // Progress
-  upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number): Promise<void>;
+  upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, converted?: boolean): Promise<void>;
   getUserProgress(userId: string): Promise<UserProgress[]>;
 
   // Cross-conversation memory
@@ -238,15 +238,17 @@ export class DatabaseStorage implements IStorage {
     return feedback;
   }
 
-  async upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number): Promise<void> {
+  async upsertUserProgress(userId: string, personaId: number, score: number, lastMoodIndex?: number, converted = false): Promise<void> {
+    // Passing (which unlocks the next level) needs a score of 7+ AND a conversion.
+    const passedNow = score >= 7 && converted;
     await db
       .insert(userProgress)
-      .values({ userId, personaId, bestScore: score, passed: score >= 7, attempts: 1, lastMoodIndex: lastMoodIndex ?? null })
+      .values({ userId, personaId, bestScore: score, passed: passedNow, attempts: 1, lastMoodIndex: lastMoodIndex ?? null })
       .onConflictDoUpdate({
         target: [userProgress.userId, userProgress.personaId],
         set: {
           bestScore: sql`GREATEST(user_progress.best_score, ${score})`,
-          passed: sql`user_progress.passed OR ${score >= 7}`,
+          passed: sql`user_progress.passed OR ${passedNow}`,
           attempts: sql`user_progress.attempts + 1`,
           lastMoodIndex: lastMoodIndex ?? null,
           updatedAt: new Date(),

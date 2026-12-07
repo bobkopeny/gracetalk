@@ -66,13 +66,13 @@ export default function FeedbackPage() {
   const score: number | null = (feedback as any).score ?? null;
   const converted: boolean = (feedback as any).converted ?? false;
   const scoreBreakdown: string = (feedback as any).scoreBreakdown ?? "";
-  const youtubeSearches: Record<string, string> = (feedback as any).youtubeSearches ?? {};
+  const videos: Array<{ topic: string; title: string; url: string }> = (feedback as any).videos ?? [];
   const kudos: { invitedToChurch?: boolean; offeredBible?: boolean } = (feedback as any).kudos ?? {};
-  const ytEntries = Object.entries(youtubeSearches);
 
   // Level unlock logic
   const personaDifficulty = (persona?.difficulty ?? 3) as 1 | 2 | 3 | 4 | 5;
-  const passed = score !== null && score >= 7;
+  // Next level unlocks only with a score of 7+ AND a conversion.
+  const passed = score !== null && score >= 7 && converted;
   const nextLevel = Math.min(5, personaDifficulty + 1) as 1 | 2 | 3 | 4 | 5;
   const nextLevelConfig = DIFFICULTY_CONFIG[nextLevel];
   const wasAlreadyPassed = (progress ?? []).some(
@@ -223,18 +223,13 @@ export default function FeedbackPage() {
                   <div className="prose prose-sm prose-orange max-w-none">
                      <ReactMarkdown>{feedback.improvements}</ReactMarkdown>
                   </div>
-                  {ytEntries.length > 0 && (
+                  {videos.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {ytEntries.map(([label, query]) => (
-                        <a
-                          key={label}
-                          href={`https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
+                      {videos.map((v) => (
+                        <a key={v.url} href={v.url} target="_blank" rel="noopener noreferrer">
                           <Button variant="outline" size="sm" className="gap-1.5 text-red-600 border-red-200 hover:bg-red-50 text-xs">
                             <Youtube className="w-3.5 h-3.5" />
-                            {label}
+                            {v.title}
                           </Button>
                         </a>
                       ))}

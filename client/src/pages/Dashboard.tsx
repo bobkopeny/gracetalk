@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import type { Persona } from "@shared/models/persona";
+import { PersonaAvatar } from "@/components/PersonaAvatar";
+import { useState } from "react";
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -20,6 +22,19 @@ export default function Dashboard() {
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+
+  // First visit: "Welcome to GRACE Talk!" — afterwards: "Welcome back."
+  const [isFirstVisit] = useState(() => {
+    if (!user?.id) return false;
+    const key = `gracetalk_seen_${user.id}`;
+    try {
+      const seen = localStorage.getItem(key);
+      localStorage.setItem(key, "1");
+      return !seen;
+    } catch {
+      return false;
+    }
+  });
 
   const progressMap = Object.fromEntries((progress ?? []).map(p => [p.personaId, p]));
 
@@ -66,7 +81,11 @@ export default function Dashboard() {
           {/* Header */}
           <div>
             <h1 className="text-3xl font-bold text-foreground">Dashboard</h1>
-            <p className="text-muted-foreground mt-1">Welcome back. Ready to continue your journey?</p>
+            <p className="text-muted-foreground mt-1">
+              {isFirstVisit || (conversations && conversations.length === 0)
+                ? "Welcome to GRACE Talk! Pick a persona to start your first practice conversation."
+                : "Welcome back. Ready to continue your journey?"}
+            </p>
             <div className="flex gap-2 mt-3">
               <Link href="/my-stats">
                 <Button variant="outline" size="sm" className="gap-2 rounded-full">
@@ -194,9 +213,7 @@ export default function Dashboard() {
                   const isInProgress = !isCompleted && conv.messageCount > 0;
                   return (
                     <div key={conv.id} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/20 transition-colors">
-                      <div className="w-9 h-9 rounded-full bg-purple-100 flex items-center justify-center text-purple-600 font-bold text-sm shrink-0">
-                        {conv.personaName?.[0] ?? "?"}
-                      </div>
+                      <PersonaAvatar name={conv.personaName} size="sm" className="w-9 h-9" />
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-foreground truncate">{conv.personaName}</p>
                         <div className="flex items-center gap-2 mt-0.5">

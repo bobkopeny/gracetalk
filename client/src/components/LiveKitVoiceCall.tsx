@@ -426,14 +426,15 @@ export function LiveKitVoiceCall({
         disabled={isConnecting}
         variant="outline"
         size="sm"
-        className="gap-2 rounded-lg"
+        className="gap-2 rounded-lg max-[429px]:px-2.5"
+        aria-label="Voice call"
       >
         {isConnecting ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin" />
         ) : (
           <Phone className="w-3.5 h-3.5" />
         )}
-        {isConnecting ? "Connecting..." : "Voice Call"}
+        <span className="max-[429px]:hidden">{isConnecting ? "Connecting..." : "Voice Call"}</span>
       </Button>
     );
   }
