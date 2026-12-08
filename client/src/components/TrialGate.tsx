@@ -71,6 +71,8 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
   const [recommend, setRecommend] = useState<number | null>(null);
   const [likedMost, setLikedMost] = useState("");
   const [improve, setImprove] = useState("");
+  const [endorsement, setEndorsement] = useState("");
+  const [shareOk, setShareOk] = useState(true);
   const [saving, setSaving] = useState(false);
   const bonus = status?.feedbackBonusDays ?? 14;
   const ready = enjoyment !== null && helpfulness !== null && recommend !== null;
@@ -82,7 +84,7 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(skipped ? { skipped: true } : { enjoyment, helpfulness, recommend, likedMost, improve }),
+        body: JSON.stringify(skipped ? { skipped: true } : { enjoyment, helpfulness, recommend, likedMost, improve, endorsement, shareOk }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message ?? "Could not save your answers");
@@ -116,6 +118,24 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
           <div className="space-y-2">
             <p className="text-sm font-medium">What should we improve? <span className="text-muted-foreground font-normal">(optional)</span></p>
             <Textarea value={improve} onChange={(e) => setImprove(e.target.value)} rows={3} />
+          </div>
+          <div className="space-y-2">
+            <p className="text-sm font-medium">
+              In a sentence or two, what would you tell a friend to encourage them to try GraceTalk?{" "}
+              <span className="text-muted-foreground font-normal">(optional)</span>
+            </p>
+            <Textarea
+              value={endorsement}
+              onChange={(e) => setEndorsement(e.target.value)}
+              rows={2}
+              placeholder="GraceTalk helped me…"
+            />
+            {endorsement.trim() && (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={shareOk} onChange={(e) => setShareOk(e.target.checked)} />
+                <span>GraceTalk may share this with my first name to encourage others.</span>
+              </label>
+            )}
           </div>
         </div>
         <div className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
