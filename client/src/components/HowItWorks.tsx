@@ -9,7 +9,7 @@ const STEPS = [
   { icon: Phone, title: "Start at Level 1", text: "Begin with The Open Heart. Talk out loud or type, just like a real conversation.", href: "/personas", cta: "Choose a persona" },
   { icon: LifeBuoy, title: "Tap Help when you're stuck", text: "You'll get a sentence or two you can say, so you learn the answer by using it." },
   { icon: Trophy, title: "Read your coaching", text: "A faithful witness scores 7 or higher and unlocks the next level. The goal is faithfulness, not forcing a decision." },
-  { icon: Crown, title: "Go further with Premium", text: "Practice with Catholic, Jewish, Latter-day Saint, Jehovah's Witness and Muslim friends, and create your own personas.", href: "/premium", cta: "See Premium" },
+  { icon: Crown, title: "Go further", text: "Practice with Catholic, Jewish, Latter-day Saint, Jehovah's Witness and Muslim friends, and create a persona of someone you want to reach. It's all free.", href: "/personas", cta: "See all personas" },
 ];
 
 /** Step-by-step overview for new users; can be dismissed and reopened from the Training Guide. */
@@ -47,7 +47,7 @@ export function HowItWorks({ userId, force = false }: { userId?: string; force?:
               <p className="text-sm text-muted-foreground">{text}</p>
               {href && (
                 <Link href={href}>
-                  <Button variant="link" className="h-auto p-0 text-sm">{cta} →</Button>
+                  <span className="text-sm text-primary font-medium hover:underline cursor-pointer">{cta} →</span>
                 </Link>
               )}
             </div>

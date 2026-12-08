@@ -11,10 +11,10 @@ import { AccessToken, RoomServiceClient, AgentDispatchClient } from "livekit-ser
 import rateLimit from "express-rate-limit";
 import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } from "./accountRoutes";
 import { realFirstName } from "@shared/personaDisplay";
-import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES } from "./trial";
+import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES, FREE_VOICE_MINUTES_PER_MONTH } from "./trial";
 import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
 import { APOLOGETICS_BRIEF } from "./apologeticsBrief";
-import { runBillingMigrations, registerBillingRoutes, hasPremium, isPremiumPersona, premiumPersonaBlocked, PREMIUM_REQUIRED_MESSAGE } from "./billing";
+import { FREE_FOR_EVERYONE, runBillingMigrations, registerBillingRoutes, hasPremium, isPremiumPersona, premiumPersonaBlocked, PREMIUM_REQUIRED_MESSAGE } from "./billing";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -183,7 +183,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const premium = await hasPremium(req.user as any);
     res.json(personas.map((p) => {
       const isPremium = isPremiumPersona(p);
-      return { ...p, premium: isPremium, locked: isPremium && !premium };
+      return { ...p, premium: isPremium && !FREE_FOR_EVERYONE, locked: isPremium && !premium };
     }));
   });
 
@@ -1095,7 +1095,9 @@ No preamble, no explanation, just the suggestion.`;
     const maxCallSeconds = await allowedCallSeconds(req.user as any);
     if (maxCallSeconds < 60) {
       return res.status(402).json({
-        message: `You've used the ${TRIAL_VOICE_MINUTES} voice minutes included in your free trial. You can keep practicing by typing.`,
+        message: FREE_FOR_EVERYONE
+          ? `You've used this month's ${FREE_VOICE_MINUTES_PER_MONTH} free voice minutes. You can keep practicing by typing, and your voice minutes refresh next month.`
+          : `You've used the ${TRIAL_VOICE_MINUTES} voice minutes included in your free trial. You can keep practicing by typing.`,
         voiceLimitReached: true,
       });
     }

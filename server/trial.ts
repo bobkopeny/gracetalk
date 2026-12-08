@@ -1,7 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { pool } from "./db";
 import { getSetting, setSetting } from "./accountRoutes";
-import { isSubscribed } from "./billing";
+import { isSubscribed, FREE_FOR_EVERYONE } from "./billing";
 
 /**
  * Free trial: every account gets TRIAL_DAYS of full access, no card needed.
@@ -83,7 +83,22 @@ export async function getTrialStatus(user: { id: string; createdAt?: Date | stri
   const subscribed = await isSubscribed(user.id);
   const owner = isOwner(user.id) || grandfathered || subscribed;
   const msLeft = endsAt - Date.now();
+  if (FREE_FOR_EVERYONE) {
+    return {
+      free: true,
+      days: 0,
+      endsAt: null as string | null,
+      daysLeft: 0,
+      ended: false,
+      exempt: owner,
+      grandfathered,
+      subscribed,
+      feedbackBonusEarned: false,
+      feedbackBonusDays: 0,
+    };
+  }
   return {
+    free: false,
     days: cfg.days,
     endsAt: new Date(endsAt).toISOString(),
     daysLeft: Math.max(0, Math.ceil(msLeft / DAY_MS)),
@@ -144,15 +159,18 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
       completedPracticeCount(user.id),
       pool.query(`SELECT 1 FROM trial_surveys WHERE user_id = $1 LIMIT 1`, [user.id]),
     ]);
-    const voiceMinutesLeft = Math.max(0, Math.floor((TRIAL_VOICE_MINUTES * 60 - (await voiceSecondsUsed(user.id))) / 60));
+    const voiceMinutesLeft = FREE_FOR_EVERYONE
+      ? Math.max(0, Math.floor((FREE_VOICE_MINUTES_PER_MONTH * 60 - (await voiceSecondsThisMonth(user.id))) / 60))
+      : Math.max(0, Math.floor((TRIAL_VOICE_MINUTES * 60 - (await voiceSecondsUsed(user.id))) / 60));
     res.json({
       ...status,
       practices,
       voiceMinutesLeft,
       // Ask once after a couple of practices; if they skipped, offer it again when the
       // trial ends so they can still earn the feedback bonus.
-      surveyDue:
-        !status.exempt && !status.feedbackBonusEarned &&
+      surveyDue: FREE_FOR_EVERYONE
+        ? !isOwner(user.id) && (answered.rowCount ?? 0) === 0 && practices >= SURVEY_AFTER_PRACTICES
+        : !status.exempt && !status.feedbackBonusEarned &&
         (((answered.rowCount ?? 0) === 0 && practices >= SURVEY_AFTER_PRACTICES) || status.ended),
     });
   });
@@ -186,7 +204,7 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
         !skipped && b.shareOk === true && !!cleanText(b.endorsement),
       ],
     );
-    res.status(201).json({ ok: true, bonusDays: skipped ? 0 : FEEDBACK_BONUS_DAYS });
+    res.status(201).json({ ok: true, bonusDays: skipped || FREE_FOR_EVERYONE ? 0 : FEEDBACK_BONUS_DAYS });
   });
 
   app.get("/api/admin/trial-surveys", requireAdmin, async (_req, res) => {
@@ -223,9 +241,25 @@ export async function voiceSecondsUsed(userId: string): Promise<number> {
   return rows[0]?.s ?? 0;
 }
 
-/** How long the next voice call may run, or 0 if the trial's voice minutes are used up. */
+/** Free voice minutes each person gets per calendar month (typed practice is unlimited). */
+export const FREE_VOICE_MINUTES_PER_MONTH = Number(process.env.FREE_VOICE_MINUTES_PER_MONTH) || 60;
+
+export async function voiceSecondsThisMonth(userId: string): Promise<number> {
+  const { rows } = await pool.query(
+    `SELECT COALESCE(SUM(seconds), 0)::int AS s FROM voice_usage
+      WHERE user_id = $1 AND created_at >= date_trunc('month', NOW())`,
+    [userId],
+  );
+  return rows[0]?.s ?? 0;
+}
+
+/** How long the next voice call may run, or 0 if the voice minutes are used up. */
 export async function allowedCallSeconds(user: { id: string; createdAt?: Date | string | null }): Promise<number> {
   if ((await getTrialStatus(user)).exempt) return MAX_CALL_SECONDS;
+  if (FREE_FOR_EVERYONE) {
+    const left = FREE_VOICE_MINUTES_PER_MONTH * 60 - (await voiceSecondsThisMonth(user.id));
+    return Math.max(0, Math.min(MAX_CALL_SECONDS, left));
+  }
   const remaining = TRIAL_VOICE_MINUTES * 60 - (await voiceSecondsUsed(user.id));
   return Math.max(0, Math.min(MAX_CALL_SECONDS, remaining));
 }

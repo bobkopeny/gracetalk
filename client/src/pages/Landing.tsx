@@ -114,9 +114,9 @@ export default function Landing() {
                 description="After each conversation, see your score, what you did well, how to improve, and helpful Scriptures." />
               <FeatureCard icon={LifeBuoy} title="Help When You're Stuck"
                 description="Don't know what to say? Tap for a suggested response in the middle of the conversation." />
-              <FeatureCard icon={UserRound} title="Practice with Someone You Know (Premium)"
+              <FeatureCard icon={UserRound} title="Practice with Someone You Know"
                 description="Create a custom persona based on a friend, neighbor or family member you want to reach." />
-              <FeatureCard icon={UserRound} title="Every Worldview (Premium)"
+              <FeatureCard icon={UserRound} title="Every Worldview"
                 description="Practice witnessing to a Catholic, Jewish, Latter-day Saint, Jehovah's Witness or Muslim friend." />
               <FeatureCard icon={BookOpenCheck} title="The Training Guide"
                 description="Learn proven, gracious ways to share your faith before you start practicing." />

@@ -18,6 +18,12 @@ import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
  * Prices are read from Stripe, so changing a price never needs a code change.
  */
 
+/**
+ * GraceTalk is free for everyone. Set GRACETALK_PAID=true on the gracetalk service to
+ * bring back Premium and the paid features below (the Stripe code stays in place).
+ */
+export const FREE_FOR_EVERYONE = process.env.GRACETALK_PAID !== "true";
+
 export const CORE_PERSONA_NAMES = new Set([
   "The Open Heart",
   "The Spiritual Agnostic",
@@ -94,6 +100,7 @@ export async function isSubscribed(userId: string): Promise<boolean> {
  * free trial launched (those are being left as they were).
  */
 export async function hasPremium(user: { id: string; createdAt?: Date | string | null }): Promise<boolean> {
+  if (FREE_FOR_EVERYONE) return true;
   if (process.env.ADMIN_USER_ID && user.id === process.env.ADMIN_USER_ID) return true;
   if (await isSubscribed(user.id)) return true;
   const { getTrialStatus } = await import("./trial");
@@ -211,7 +218,8 @@ export function registerBillingRoutes(app: Express, requireAuth: any) {
     const user = req.user as any;
     const sub = await getSubscription(user.id);
     res.json({
-      enabled: !!stripe(),
+      free: FREE_FOR_EVERYONE,
+      enabled: !FREE_FOR_EVERYONE && !!stripe(),
       premium: await hasPremium(user),
       subscribed: await isSubscribed(user.id),
       plan: sub?.plan ?? null,
