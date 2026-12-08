@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/use-auth";
-import { LogOut, Users, LayoutDashboard, Shield, BookOpen, GraduationCap, BarChart2, History } from "lucide-react";
+import { LogOut, Users, LayoutDashboard, Shield, BookOpen, GraduationCap, BarChart2, History, Crown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { AccountMenu } from "@/components/AccountMenu";
@@ -16,6 +16,7 @@ export function Navigation() {
     { href: "/training", label: "Training", icon: GraduationCap },
     { href: "/my-stats", label: "My Stats", icon: BarChart2 },
     { href: "/history", label: "History", icon: BookOpen },
+    { href: "/premium", label: "Premium", icon: Crown },
   ];
 
   return (

@@ -13,6 +13,7 @@ import GuestChat from "@/pages/GuestChat";
 import Dashboard from "@/pages/Dashboard";
 import ChatSession from "@/pages/ChatSession";
 import Personas from "@/pages/Personas";
+import Premium from "@/pages/Premium";
 import FeedbackPage from "@/pages/FeedbackPage";
 import History from "@/pages/History";
 import Training from "@/pages/Training";
@@ -85,6 +86,9 @@ function Router() {
       </Route>
       <Route path="/my-stats">
         <ProtectedRoute component={MyStats} />
+      </Route>
+      <Route path="/premium">
+        <ProtectedRoute component={Premium} />
       </Route>
       <Route path="/admin">
         <ProtectedRoute component={AdminDashboard} />

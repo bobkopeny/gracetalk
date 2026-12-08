@@ -8,6 +8,8 @@ type SurveyRow = {
   recommend: number | null;
   likedMost: string | null;
   improve: string | null;
+  endorsement?: string | null;
+  shareOk?: boolean;
   createdAt: string;
   firstName: string | null;
   lastName: string | null;
@@ -67,6 +69,14 @@ export function TrialSurveysPanel() {
                 </p>
                 {r.likedMost && <p><span className="font-medium">Liked most:</span> {r.likedMost}</p>}
                 {r.improve && <p><span className="font-medium">Improve:</span> {r.improve}</p>}
+                {r.endorsement && (
+                  <p>
+                    <span className="font-medium">For others:</span> "{r.endorsement}"{" "}
+                    <span className={r.shareOk ? "text-green-700 text-xs font-semibold" : "text-muted-foreground text-xs"}>
+                      {r.shareOk ? "OK to share with first name" : "Not for sharing"}
+                    </span>
+                  </p>
+                )}
               </div>
             ))}
             {data.responses.length === 0 && <p className="text-sm text-muted-foreground">No feedback yet.</p>}

@@ -13,6 +13,8 @@ import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } f
 import { realFirstName } from "@shared/personaDisplay";
 import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES } from "./trial";
 import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
+import { APOLOGETICS_BRIEF } from "./apologeticsBrief";
+import { runBillingMigrations, registerBillingRoutes, hasPremium, isPremiumPersona, premiumPersonaBlocked, PREMIUM_REQUIRED_MESSAGE } from "./billing";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -137,6 +139,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Account: delete account, forgot/reset password
   await runAccountMigrations();
   await runTrialMigrations();
+  await runBillingMigrations();
   registerAccountRoutes(app);
 
   // Middleware to ensure user is authenticated
@@ -176,10 +179,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         persona.difficulty = expectedDifficulty;
       }
     }
-    res.json(personas);
+    // Worldview personas and custom personas are GraceTalk Premium.
+    const premium = await hasPremium(req.user as any);
+    res.json(personas.map((p) => {
+      const isPremium = isPremiumPersona(p);
+      return { ...p, premium: isPremium, locked: isPremium && !premium };
+    }));
   });
 
   app.post(api.personas.create.path, requireAuth, async (req, res) => {
+    if (!(await hasPremium(req.user as any))) {
+      return res.status(402).json({ message: PREMIUM_REQUIRED_MESSAGE, premiumRequired: true });
+    }
     try {
       const input = api.personas.create.input.parse(req.body);
       const persona = await storage.createPersona({
@@ -255,6 +266,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const persona = await storage.getPersona(personaId);
     if (!persona || persona.userId !== (req.user as any).id) {
       return res.status(404).json({ message: "Persona not found" });
+    }
+    if (await premiumPersonaBlocked(req.user, persona)) {
+      return res.status(402).json({ message: PREMIUM_REQUIRED_MESSAGE, premiumRequired: true });
     }
 
     const userId = (req.user as any).id;
@@ -486,12 +500,12 @@ different one. Evaluate whether the gospel was clear, true to Scripture and lovi
 
 A faithful witness:
 1. Shares a clear, compelling gospel message — who Jesus is, our sin, His death and resurrection, and salvation by grace through faith — boldly yet humbly.
-2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending.
+2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending; never belittles the person's faith or lack of faith. Winning an argument is not witnessing.
 3. Shows genuine interest in the person — listens, remembers what they said, responds to their story.
 4. Asks good questions to understand the person and draw them out.
 5. Shares a personal testimony of what Christ has done.
 6. Uses Scripture (and sound reasoning where it helps) — truth spoken in love.
-7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond.
+7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond. Kind but thought-provoking questions that invite a decision count here: asking someone to receive Christ, or, if they aren't ready, to admit they could be wrong and be willing to find out whether God is real (John 7:17: "If anyone is willing to do God's will, he will know"), including asking God sincerely to show himself.
 
 Scoring rubric (1–10):
 - 1–2: Unfaithful or harmful — pushy, disrespectful, or no real gospel content
@@ -599,19 +613,26 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     const persona = await storage.getPersona(conversation.personaId);
     const messages = await storage.getMessages(conversationId);
 
-    const coachPrompt = `You are a biblical witnessing coach helping someone mid-conversation.
-The user is practicing with a persona: ${persona?.name} — ${persona?.description}.
-Review their conversation and give ONE concrete, 1-2 sentence suggestion they can use RIGHT NOW.
-Be specific to this persona's resistance or emotional state. Start with "Try:" and give actual words they could say.
-No preamble, no explanation, just the suggestion.`;
+    const coachPrompt = `You are a biblical witnessing coach and Christian apologist helping a believer in the middle of a practice conversation.
+They are talking with a persona: ${persona?.name} — ${persona?.description}.
+
+Read the conversation and give the believer ONE or TWO sentences they can say RIGHT NOW in reply to the persona's last point or question.
+- If the persona raised an objection or question (God's existence, the Bible's reliability, the resurrection, evolution or the age of the earth, suffering, Islam, Mormonism, Jehovah's Witnesses, Catholicism, Judaism, other religions), answer it with one concrete, accurate fact or argument from Christian apologetics, history, science or Scripture, so the believer learns the answer by saying it. Name the evidence specifically (for example a fulfilled prophecy and its reference, fine-tuning, the empty tomb, a manuscript fact, a verse).
+- Otherwise, move toward the gospel: a sincere question, a line of personal testimony, a Scripture, or a gentle invitation to repent and believe, or at least to be open to God showing himself (John 7:17).
+- Be kind and respectful, never argumentative or mocking; ending with a gentle question is often best.
+- Only state facts you are confident are accurate; never invent quotes, statistics or references.
+Start with "Try:" followed by the exact words in quotes. No preamble, no explanation, no links, at most two sentences.
+
+Reference notes:
+${APOLOGETICS_BRIEF}`;
 
     const response = await openai.chat.completions.create({
       model: "gpt-4o",
       messages: [
         { role: "system", content: coachPrompt },
-        { role: "user", content: JSON.stringify(messages.slice(-10).map(m => ({ role: m.role, content: m.content }))) },
+        { role: "user", content: JSON.stringify(messages.slice(-10).map(m => ({ role: m.role === "assistant" ? "persona" : "believer", content: m.content }))) },
       ],
-      max_tokens: 120,
+      max_tokens: 140,
     });
 
     const hint = response.choices[0].message.content || "";
@@ -693,6 +714,7 @@ No preamble, no explanation, just the suggestion.`;
   };
 
   registerTrialRoutes(app, requireAuth, requireAdmin);
+  registerBillingRoutes(app, requireAuth);
 
   // Owner switch between the natural (realtime) voice and the cheaper (budget) voice.
   app.get("/api/admin/voice-mode", requireAdmin, async (_req, res) => {
@@ -1064,6 +1086,9 @@ No preamble, no explanation, just the suggestion.`;
     let persona = await storage.getPersona(conversation.personaId);
     if (!persona) {
       return res.status(404).json({ message: "Persona not found" });
+    }
+    if (await premiumPersonaBlocked(req.user, persona)) {
+      return res.status(402).json({ message: PREMIUM_REQUIRED_MESSAGE, premiumRequired: true });
     }
 
     // Voice is the costly part: each call is capped, and the free trial includes a set number of voice minutes.

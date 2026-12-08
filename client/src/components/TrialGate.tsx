@@ -71,6 +71,8 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
   const [recommend, setRecommend] = useState<number | null>(null);
   const [likedMost, setLikedMost] = useState("");
   const [improve, setImprove] = useState("");
+  const [endorsement, setEndorsement] = useState("");
+  const [shareOk, setShareOk] = useState(true);
   const [saving, setSaving] = useState(false);
   const bonus = status?.feedbackBonusDays ?? 14;
   const ready = enjoyment !== null && helpfulness !== null && recommend !== null;
@@ -82,7 +84,7 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify(skipped ? { skipped: true } : { enjoyment, helpfulness, recommend, likedMost, improve }),
+        body: JSON.stringify(skipped ? { skipped: true } : { enjoyment, helpfulness, recommend, likedMost, improve, endorsement, shareOk }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message ?? "Could not save your answers");
@@ -117,6 +119,24 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
             <p className="text-sm font-medium">What should we improve? <span className="text-muted-foreground font-normal">(optional)</span></p>
             <Textarea value={improve} onChange={(e) => setImprove(e.target.value)} rows={3} />
           </div>
+          <div className="space-y-2">
+            <p className="text-sm font-medium">
+              In a sentence or two, what would you tell a friend to encourage them to try GraceTalk?{" "}
+              <span className="text-muted-foreground font-normal">(optional)</span>
+            </p>
+            <Textarea
+              value={endorsement}
+              onChange={(e) => setEndorsement(e.target.value)}
+              rows={2}
+              placeholder="GraceTalk helped me…"
+            />
+            {endorsement.trim() && (
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={shareOk} onChange={(e) => setShareOk(e.target.checked)} />
+                <span>GraceTalk may share this with my first name to encourage others.</span>
+              </label>
+            )}
+          </div>
         </div>
         <div className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">
           {!status?.ended && (
@@ -134,7 +154,7 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
 
 /** Free-trial banner, end-of-trial screen and the short feedback survey. */
 export function TrialGate() {
-  const [location] = useLocation();
+  const [location, setLocation] = useLocation();
   const { logout } = useAuth();
   const qc = useQueryClient();
   const { data: status } = useTrialStatus();
@@ -157,7 +177,7 @@ export function TrialGate() {
 
   if (!status || status.exempt) return null;
 
-  if (status.ended) {
+  if (status.ended && !location.startsWith("/premium")) {
     const canEarn = !status.feedbackBonusEarned;
     return (
       <>
@@ -168,7 +188,7 @@ export function TrialGate() {
             </div>
             <h2 className="text-2xl font-display font-bold">Your free trial has ended</h2>
             <p className="text-muted-foreground">
-              Thank you so much for practicing with GraceTalk! Subscriptions are coming soon.
+              Thank you so much for practicing with GraceTalk! Subscribe to GraceTalk Premium to keep practicing, with every worldview persona and your own custom personas.
             </p>
             {canEarn && (
               <p className="text-sm">
@@ -176,7 +196,8 @@ export function TrialGate() {
               </p>
             )}
             <div className="flex flex-col gap-2 pt-2">
-              {canEarn && <Button onClick={() => setSurveyOpen(true)}>Give feedback &amp; keep practicing</Button>}
+              <Button onClick={() => setLocation("/premium")}>See GraceTalk Premium</Button>
+              {canEarn && <Button variant="secondary" onClick={() => setSurveyOpen(true)}>Give feedback &amp; get {status.feedbackBonusDays} more days</Button>}
               <Button variant="outline" onClick={() => logout()}>Sign out</Button>
             </div>
           </div>
@@ -196,6 +217,9 @@ export function TrialGate() {
             Free trial: <strong>{status.daysLeft} day{status.daysLeft === 1 ? "" : "s"}</strong> left
             <span className="text-muted-foreground"> · {status.voiceMinutesLeft} voice min</span>
           </span>
+          <Button size="sm" className="h-7 rounded-full text-xs" onClick={() => setLocation("/premium")}>
+            Go Premium
+          </Button>
           {!status.feedbackBonusEarned && (
             <Button size="sm" variant="secondary" className="h-7 rounded-full text-xs" onClick={() => setSurveyOpen(true)}>
               +{status.feedbackBonusDays} days for feedback

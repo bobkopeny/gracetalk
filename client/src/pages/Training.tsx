@@ -2,6 +2,7 @@ import { Navigation, MobileHeader, MobileNav } from "@/components/Navigation";
 import { GraduationCap, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
+import { HowItWorks } from "@/components/HowItWorks";
 
 const sections = [
   {
@@ -47,7 +48,36 @@ Winning an argument and winning a soul are very different things. Many people ha
 When someone pushes back, resist the urge to immediately counter. Try: "That's a fair point — can you tell me more about why you feel that way?" You'll often learn the real issue, and you'll earn the trust to speak into it.`,
   },
   {
-    title: "5. Give Them an Opportunity",
+    title: "5. Answering Tough Questions",
+    content: `You don't need to be a scholar, but it helps to have a short, honest answer ready for the questions people ask most. Keep it to a sentence or two, then ask a question back.
+
+**"How do we know God exists?"** The universe had a beginning, and everything that begins has a cause. Its laws are also finely tuned for life, which points to a Designer rather than chance.
+
+**"Why trust the Bible?"** We have thousands of early New Testament manuscripts, archaeology keeps confirming its details, and it contains prophecies fulfilled centuries later, like the Messiah's birthplace in Micah 5:2 and His suffering in Isaiah 53.
+
+**"Did Jesus really rise from the dead?"** Even skeptical historians agree Jesus died by crucifixion, His tomb was found empty, and His followers, including former skeptics like Paul and James, were willing to die saying they saw Him alive.
+
+**"What about evolution and the age of the earth?"** Faithful Christians hold different views on how and when God created. Don't let it become a roadblock; the bigger question is whether there is a Creator and whether Jesus rose.
+
+If you don't know an answer, it's fine to say, "That's a great question. Let me look into it and get back to you." Then do.
+
+**Key Verse:** "Always be prepared to give an answer to everyone who asks you to give the reason for the hope that you have." — 1 Peter 3:15`,
+  },
+  {
+    title: "6. When They're Not Ready: Believe and You Will See",
+    content: `Not everyone will receive Christ in one conversation, and that's okay. Our job is to be faithful and trust God with the results. But you can still invite a real step of faith.
+
+Many people say, "Show me and I'll believe." Scripture turns that around: believe, and God will show you. Jesus said, "If anyone chooses to do God's will, he will find out whether my teaching comes from God" (John 7:17), and "Did I not tell you that if you believe, you will see the glory of God?" (John 11:40).
+
+Even a convinced atheist can't prove there is no God. Gently ask whether it's possible they're wrong, and whether they'd want to know if God is real:
+
+*"If God showed you He's real, would you want to know, and would you be willing to follow Him?"*
+*"Would you be willing to ask God, honestly, to show Himself to you?"*
+
+A sincere "yes" is a powerful step. God is glad to answer it, in His own way and timing, not necessarily the sign we would demand.`,
+  },
+  {
+    title: "7. Give Them an Opportunity",
     content: `Many Christians have great conversations that never lead anywhere because they never ask the question. Don't let fear stop you from extending an invitation. At the right moment — after you've listened, shared, and answered questions — ask something like:
 
 *"Is there anything stopping you from making that decision today?"*
@@ -57,7 +87,7 @@ When someone pushes back, resist the urge to immediately counter. Try: "That's a
 Some people are closer to the kingdom than they appear. A simple, gentle invitation at the right moment can be the hinge point of their eternity. Trust the Holy Spirit to tell you when the moment is right.`,
   },
   {
-    title: "6. Always Offer to Pray",
+    title: "8. Always Offer to Pray",
     content: `Even if someone isn't ready to commit, offer to pray for them. Prayer is an act of love, and most people — even skeptics — will accept it. Saying "Can I pray for you right now, about that situation you mentioned?" moves from conversation to experience.
 
 You can also pray *for* someone without them present. Prayer is not passive — it's inviting God into someone else's story. Stay consistent in praying for the people in your life who don't yet know Jesus. Keep a list if it helps.
@@ -65,14 +95,14 @@ You can also pray *for* someone without them present. Prayer is not passive — 
 **Key Verse:** "The prayer of a righteous person is powerful and effective." — James 5:16`,
   },
   {
-    title: "7. Using GraceTalk to Practice",
+    title: "9. Using GraceTalk to Practice",
     content: `GraceTalk exists because confidence in witnessing comes from practice. The app lets you have real conversations with AI personas who think, respond, and push back the way real people do — without the stakes of a real relationship on the line.
 
 **How to use it well:**
 - Pick a persona that represents someone in your life or a type you find difficult.
 - Have the full conversation — don't just give up when it gets hard.
 - After the session, read the feedback carefully. The coaching is specific to what you said and how this persona responded.
-- Use the "Tap for a suggested response" button mid-conversation if you get stuck — it gives you a one-line tactical suggestion in real time.
+- Tap Help mid-conversation when you get stuck. You'll get a sentence or two you can say right then, often a fact or a Scripture that answers their question, so you learn the answer by using it.
 - Practice a persona repeatedly until you feel natural. Try different approaches.
 
 The goal isn't to memorize scripts — it's to become so familiar with the truth and with listening well that you can respond naturally in any conversation.`,
@@ -141,6 +171,8 @@ export default function Training() {
           <div className="bg-primary/5 border border-primary/20 rounded-2xl p-4 text-sm text-primary/80">
             Work through these sections to build a foundation before practicing with AI personas. Come back here whenever you need a refresher.
           </div>
+
+          <HowItWorks force />
 
           <div className="space-y-3">
             {sections.map((section, i) => (

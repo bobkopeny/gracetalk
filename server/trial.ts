@@ -1,6 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { pool } from "./db";
 import { getSetting, setSetting } from "./accountRoutes";
+import { isSubscribed } from "./billing";
 
 /**
  * Free trial: every account gets TRIAL_DAYS of full access, no card needed.
@@ -39,6 +40,8 @@ export async function runTrialMigrations() {
         created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
     `);
+    await pool.query(`ALTER TABLE trial_surveys ADD COLUMN IF NOT EXISTS endorsement TEXT;`);
+    await pool.query(`ALTER TABLE trial_surveys ADD COLUMN IF NOT EXISTS share_ok BOOLEAN NOT NULL DEFAULT FALSE;`);
     await pool.query(`
       CREATE TABLE IF NOT EXISTS voice_usage (
         id SERIAL PRIMARY KEY,
@@ -77,7 +80,8 @@ export async function getTrialStatus(user: { id: string; createdAt?: Date | stri
   const endsAt = startsAt + (cfg.days + (feedbackBonus ? FEEDBACK_BONUS_DAYS : 0)) * DAY_MS;
   // Accounts created before the free trial launched keep their access unchanged.
   const grandfathered = !!user.createdAt && created < launched;
-  const owner = isOwner(user.id) || grandfathered;
+  const subscribed = await isSubscribed(user.id);
+  const owner = isOwner(user.id) || grandfathered || subscribed;
   const msLeft = endsAt - Date.now();
   return {
     days: cfg.days,
@@ -85,13 +89,15 @@ export async function getTrialStatus(user: { id: string; createdAt?: Date | stri
     daysLeft: Math.max(0, Math.ceil(msLeft / DAY_MS)),
     ended: !owner && msLeft <= 0,
     exempt: owner,
+    grandfathered,
+    subscribed,
     feedbackBonusEarned: feedbackBonus,
     feedbackBonusDays: FEEDBACK_BONUS_DAYS,
   };
 }
 
 export const TRIAL_ENDED_MESSAGE =
-  "Your free trial of GraceTalk has ended. Thank you so much for trying it! Subscriptions are coming soon.";
+  "Your free trial of GraceTalk has ended. Thank you so much for trying it! Subscribe to GraceTalk Premium to keep practicing.";
 
 /** Blocks starting or continuing practice once the free trial has ended. */
 export async function requireActiveTrial(req: Request, res: Response, next: NextFunction) {
@@ -166,8 +172,8 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
     }
     if (!skipped) await pool.query(`DELETE FROM trial_surveys WHERE user_id = $1 AND skipped = TRUE`, [user.id]);
     await pool.query(
-      `INSERT INTO trial_surveys (user_id, enjoyment, helpfulness, recommend, liked_most, improve, skipped)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO trial_surveys (user_id, enjoyment, helpfulness, recommend, liked_most, improve, skipped, endorsement, share_ok)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
         user.id,
         skipped ? null : ratings[0],
@@ -176,6 +182,8 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
         skipped ? null : cleanText(b.likedMost),
         skipped ? null : cleanText(b.improve),
         skipped,
+        skipped ? null : cleanText(b.endorsement),
+        !skipped && b.shareOk === true && !!cleanText(b.endorsement),
       ],
     );
     res.status(201).json({ ok: true, bonusDays: skipped ? 0 : FEEDBACK_BONUS_DAYS });
@@ -184,6 +192,7 @@ export function registerTrialRoutes(app: Express, requireAuth: any, requireAdmin
   app.get("/api/admin/trial-surveys", requireAdmin, async (_req, res) => {
     const { rows } = await pool.query(
       `SELECT s.id, s.enjoyment, s.helpfulness, s.recommend, s.liked_most AS "likedMost", s.improve,
+              s.endorsement, s.share_ok AS "shareOk",
               s.created_at AS "createdAt", u.first_name AS "firstName", u.last_name AS "lastName", u.email
          FROM trial_surveys s JOIN users u ON u.id = s.user_id
         WHERE s.skipped = FALSE
