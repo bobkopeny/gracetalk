@@ -13,6 +13,7 @@ import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } f
 import { realFirstName } from "@shared/personaDisplay";
 import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES } from "./trial";
 import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
+import { APOLOGETICS_BRIEF } from "./apologeticsBrief";
 import { runBillingMigrations, registerBillingRoutes, hasPremium, isPremiumPersona, premiumPersonaBlocked, PREMIUM_REQUIRED_MESSAGE } from "./billing";
 
 const openai = new OpenAI({
@@ -612,19 +613,26 @@ Keep the tone warm, constructive, and encouraging. Be specific to this persona's
     const persona = await storage.getPersona(conversation.personaId);
     const messages = await storage.getMessages(conversationId);
 
-    const coachPrompt = `You are a biblical witnessing coach helping someone mid-conversation.
-The user is practicing with a persona: ${persona?.name} — ${persona?.description}.
-Review their conversation and give ONE concrete, 1-2 sentence suggestion they can use RIGHT NOW.
-Be specific to this persona's resistance or emotional state. Start with "Try:" and give actual words they could say.
-No preamble, no explanation, just the suggestion.`;
+    const coachPrompt = `You are a biblical witnessing coach and Christian apologist helping a believer in the middle of a practice conversation.
+They are talking with a persona: ${persona?.name} — ${persona?.description}.
+
+Read the conversation and give the believer ONE or TWO sentences they can say RIGHT NOW in reply to the persona's last point or question.
+- If the persona raised an objection or question (God's existence, the Bible's reliability, the resurrection, evolution or the age of the earth, suffering, Islam, Mormonism, Jehovah's Witnesses, Catholicism, Judaism, other religions), answer it with one concrete, accurate fact or argument from Christian apologetics, history, science or Scripture, so the believer learns the answer by saying it. Name the evidence specifically (for example a fulfilled prophecy and its reference, fine-tuning, the empty tomb, a manuscript fact, a verse).
+- Otherwise, move toward the gospel: a sincere question, a line of personal testimony, a Scripture, or a gentle invitation to repent and believe, or at least to be open to God showing himself (John 7:17).
+- Be kind and respectful, never argumentative or mocking; ending with a gentle question is often best.
+- Only state facts you are confident are accurate; never invent quotes, statistics or references.
+Start with "Try:" followed by the exact words in quotes. No preamble, no explanation, no links, at most two sentences.
+
+Reference notes:
+${APOLOGETICS_BRIEF}`;
 
     const response = await openai.chat.completions.create({
       model: "gpt-4o",
       messages: [
         { role: "system", content: coachPrompt },
-        { role: "user", content: JSON.stringify(messages.slice(-10).map(m => ({ role: m.role, content: m.content }))) },
+        { role: "user", content: JSON.stringify(messages.slice(-10).map(m => ({ role: m.role === "assistant" ? "persona" : "believer", content: m.content }))) },
       ],
-      max_tokens: 120,
+      max_tokens: 140,
     });
 
     const hint = response.choices[0].message.content || "";
