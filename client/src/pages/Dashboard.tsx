@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import type { Persona } from "@shared/models/persona";
 import { PersonaAvatar } from "@/components/PersonaAvatar";
 import { useState } from "react";
+import { HowItWorks } from "@/components/HowItWorks";
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -83,7 +84,7 @@ export default function Dashboard() {
             <h1 className="text-3xl font-bold text-foreground">Dashboard</h1>
             <p className="text-muted-foreground mt-1">
               {isFirstVisit || (conversations && conversations.length === 0)
-                ? "Welcome to GRACE Talk! Pick a persona to start your first practice conversation."
+                ? "Welcome to GraceTalk! Here's how to get ready to share your faith."
                 : "Welcome back. Ready to continue your journey?"}
             </p>
             <div className="flex gap-2 mt-3">
@@ -101,6 +102,8 @@ export default function Dashboard() {
               </Link>
             </div>
           </div>
+
+          <HowItWorks userId={user?.id} />
 
           {/* Start a Practice Session */}
           <div className="bg-blue-50 rounded-2xl border border-blue-100 p-5 shadow-sm">
