@@ -13,6 +13,7 @@ import { registerAccountRoutes, runAccountMigrations, getSetting, setSetting } f
 import { realFirstName } from "@shared/personaDisplay";
 import { runTrialMigrations, registerTrialRoutes, requireActiveTrial, allowedCallSeconds, recordVoiceUsage, voiceSecondsUsed, TRIAL_VOICE_MINUTES } from "./trial";
 import { WORLDVIEW_PERSONAS } from "./worldviewPersonas";
+import { runBillingMigrations, registerBillingRoutes, hasPremium, isPremiumPersona, premiumPersonaBlocked, PREMIUM_REQUIRED_MESSAGE } from "./billing";
 
 const openai = new OpenAI({
   apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
@@ -137,6 +138,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   // Account: delete account, forgot/reset password
   await runAccountMigrations();
   await runTrialMigrations();
+  await runBillingMigrations();
   registerAccountRoutes(app);
 
   // Middleware to ensure user is authenticated
@@ -176,10 +178,18 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
         persona.difficulty = expectedDifficulty;
       }
     }
-    res.json(personas);
+    // Worldview personas and custom personas are GraceTalk Premium.
+    const premium = await hasPremium(req.user as any);
+    res.json(personas.map((p) => {
+      const isPremium = isPremiumPersona(p);
+      return { ...p, premium: isPremium, locked: isPremium && !premium };
+    }));
   });
 
   app.post(api.personas.create.path, requireAuth, async (req, res) => {
+    if (!(await hasPremium(req.user as any))) {
+      return res.status(402).json({ message: PREMIUM_REQUIRED_MESSAGE, premiumRequired: true });
+    }
     try {
       const input = api.personas.create.input.parse(req.body);
       const persona = await storage.createPersona({
@@ -255,6 +265,9 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const persona = await storage.getPersona(personaId);
     if (!persona || persona.userId !== (req.user as any).id) {
       return res.status(404).json({ message: "Persona not found" });
+    }
+    if (await premiumPersonaBlocked(req.user, persona)) {
+      return res.status(402).json({ message: PREMIUM_REQUIRED_MESSAGE, premiumRequired: true });
     }
 
     const userId = (req.user as any).id;
@@ -693,6 +706,7 @@ No preamble, no explanation, just the suggestion.`;
   };
 
   registerTrialRoutes(app, requireAuth, requireAdmin);
+  registerBillingRoutes(app, requireAuth);
 
   // Owner switch between the natural (realtime) voice and the cheaper (budget) voice.
   app.get("/api/admin/voice-mode", requireAdmin, async (_req, res) => {
@@ -1064,6 +1078,9 @@ No preamble, no explanation, just the suggestion.`;
     let persona = await storage.getPersona(conversation.personaId);
     if (!persona) {
       return res.status(404).json({ message: "Persona not found" });
+    }
+    if (await premiumPersonaBlocked(req.user, persona)) {
+      return res.status(402).json({ message: PREMIUM_REQUIRED_MESSAGE, premiumRequired: true });
     }
 
     // Voice is the costly part: each call is capped, and the free trial includes a set number of voice minutes.

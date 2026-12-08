@@ -8,6 +8,10 @@ import { useLocation } from "wouter";
 import { useToast } from "@/hooks/use-toast";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { useState } from "react";
+import { Link } from "wouter";
+import { Crown } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useBilling } from "@/hooks/use-billing";
 
 export default function Personas() {
   const { data: personas, isLoading } = usePersonas();
@@ -17,6 +21,7 @@ export default function Personas() {
   const [, setLocation] = useLocation();
   const { toast } = useToast();
   const [deleteId, setDeleteId] = useState<number | null>(null);
+  const { data: billing } = useBilling();
 
   const progressMap = Object.fromEntries((progress ?? []).map(p => [p.personaId, p]));
 
@@ -62,6 +67,19 @@ export default function Personas() {
             <CreatePersonaDialog />
           </div>
 
+          {billing && !billing.premium && (
+            <div className="mb-8 rounded-xl border border-amber-200 bg-amber-50 p-5 flex flex-col sm:flex-row sm:items-center gap-4">
+              <Crown className="w-8 h-8 text-amber-600 shrink-0" />
+              <div className="flex-1">
+                <p className="font-semibold text-amber-900">GraceTalk Premium</p>
+                <p className="text-sm text-amber-900/80">
+                  Practice witnessing to a Catholic, Jewish, Latter-day Saint, Jehovah's Witness or Muslim friend, and create personas of the people you want to reach.
+                </p>
+              </div>
+              <Link href="/premium"><Button className="shrink-0">See Premium</Button></Link>
+            </div>
+          )}
+
           {isLoading ? (
             <div className="flex items-center justify-center h-64">
               <Loader2 className="w-8 h-8 text-primary animate-spin" />
@@ -72,15 +90,18 @@ export default function Personas() {
                 const level = persona.difficulty ?? 3;
                 const isDefault = ["The Open Heart","The Spiritual Agnostic","The Professional","Hurt by the Church","The Skeptical Atheist"].includes(persona.name);
                 const locked = isDefault && level > unlockedLevel;
+                const premiumLocked = !!(persona as any).locked;
                 return (
                   <PersonaCard
                     key={persona.id}
                     persona={persona}
-                    onStartChat={locked ? undefined : handleStartChat}
+                    onStartChat={handleStartChat}
                     onDelete={setDeleteId}
                     progress={progressMap[persona.id]}
                     locked={locked}
                     unlocksAtLevel={locked ? level : undefined}
+                    premiumLocked={premiumLocked}
+                    isPremium={!!(persona as any).premium}
                   />
                 );
               })}

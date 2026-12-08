@@ -8,11 +8,29 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Plus, Loader2 } from "lucide-react";
+import { Plus, Loader2, Crown } from "lucide-react";
+import { Link } from "wouter";
+import { useBilling } from "@/hooks/use-billing";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
+/** Creating your own persona is a Premium feature. */
 export function CreatePersonaDialog() {
+  const { data: billing } = useBilling();
+  if (billing && !billing.premium) {
+    return (
+      <Link href="/premium">
+        <Button variant="outline" className="gap-2 border-amber-300 text-amber-800 hover:bg-amber-50">
+          <Crown className="w-4 h-4" />
+          Create your own persona
+        </Button>
+      </Link>
+    );
+  }
+  return <CreatePersonaDialogInner />;
+}
+
+function CreatePersonaDialogInner() {
   const [open, setOpen] = useState(false);
   const { toast } = useToast();
   const createPersona = useCreatePersona();

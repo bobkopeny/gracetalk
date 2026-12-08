@@ -1,6 +1,7 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { pool } from "./db";
 import { getSetting, setSetting } from "./accountRoutes";
+import { isSubscribed } from "./billing";
 
 /**
  * Free trial: every account gets TRIAL_DAYS of full access, no card needed.
@@ -77,7 +78,8 @@ export async function getTrialStatus(user: { id: string; createdAt?: Date | stri
   const endsAt = startsAt + (cfg.days + (feedbackBonus ? FEEDBACK_BONUS_DAYS : 0)) * DAY_MS;
   // Accounts created before the free trial launched keep their access unchanged.
   const grandfathered = !!user.createdAt && created < launched;
-  const owner = isOwner(user.id) || grandfathered;
+  const subscribed = await isSubscribed(user.id);
+  const owner = isOwner(user.id) || grandfathered || subscribed;
   const msLeft = endsAt - Date.now();
   return {
     days: cfg.days,
@@ -85,13 +87,15 @@ export async function getTrialStatus(user: { id: string; createdAt?: Date | stri
     daysLeft: Math.max(0, Math.ceil(msLeft / DAY_MS)),
     ended: !owner && msLeft <= 0,
     exempt: owner,
+    grandfathered,
+    subscribed,
     feedbackBonusEarned: feedbackBonus,
     feedbackBonusDays: FEEDBACK_BONUS_DAYS,
   };
 }
 
 export const TRIAL_ENDED_MESSAGE =
-  "Your free trial of GraceTalk has ended. Thank you so much for trying it! Subscriptions are coming soon.";
+  "Your free trial of GraceTalk has ended. Thank you so much for trying it! Subscribe to GraceTalk Premium to keep practicing.";
 
 /** Blocks starting or continuing practice once the free trial has ended. */
 export async function requireActiveTrial(req: Request, res: Response, next: NextFunction) {

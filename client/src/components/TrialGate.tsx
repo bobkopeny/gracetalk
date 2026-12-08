@@ -134,7 +134,7 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
 
 /** Free-trial banner, end-of-trial screen and the short feedback survey. */
 export function TrialGate() {
-  const [location] = useLocation();
+  const [location, setLocation] = useLocation();
   const { logout } = useAuth();
   const qc = useQueryClient();
   const { data: status } = useTrialStatus();
@@ -157,7 +157,7 @@ export function TrialGate() {
 
   if (!status || status.exempt) return null;
 
-  if (status.ended) {
+  if (status.ended && !location.startsWith("/premium")) {
     const canEarn = !status.feedbackBonusEarned;
     return (
       <>
@@ -168,7 +168,7 @@ export function TrialGate() {
             </div>
             <h2 className="text-2xl font-display font-bold">Your free trial has ended</h2>
             <p className="text-muted-foreground">
-              Thank you so much for practicing with GraceTalk! Subscriptions are coming soon.
+              Thank you so much for practicing with GraceTalk! Subscribe to GraceTalk Premium to keep practicing, with every worldview persona and your own custom personas.
             </p>
             {canEarn && (
               <p className="text-sm">
@@ -176,7 +176,8 @@ export function TrialGate() {
               </p>
             )}
             <div className="flex flex-col gap-2 pt-2">
-              {canEarn && <Button onClick={() => setSurveyOpen(true)}>Give feedback &amp; keep practicing</Button>}
+              <Button onClick={() => setLocation("/premium")}>See GraceTalk Premium</Button>
+              {canEarn && <Button variant="secondary" onClick={() => setSurveyOpen(true)}>Give feedback &amp; get {status.feedbackBonusDays} more days</Button>}
               <Button variant="outline" onClick={() => logout()}>Sign out</Button>
             </div>
           </div>
@@ -196,6 +197,9 @@ export function TrialGate() {
             Free trial: <strong>{status.daysLeft} day{status.daysLeft === 1 ? "" : "s"}</strong> left
             <span className="text-muted-foreground"> · {status.voiceMinutesLeft} voice min</span>
           </span>
+          <Button size="sm" className="h-7 rounded-full text-xs" onClick={() => setLocation("/premium")}>
+            Go Premium
+          </Button>
           {!status.feedbackBonusEarned && (
             <Button size="sm" variant="secondary" className="h-7 rounded-full text-xs" onClick={() => setSurveyOpen(true)}>
               +{status.feedbackBonusDays} days for feedback
