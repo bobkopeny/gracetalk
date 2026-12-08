@@ -500,12 +500,12 @@ different one. Evaluate whether the gospel was clear, true to Scripture and lovi
 
 A faithful witness:
 1. Shares a clear, compelling gospel message — who Jesus is, our sin, His death and resurrection, and salvation by grace through faith — boldly yet humbly.
-2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending.
+2. Is polite, patient and considerate — respectful, never pushy, argumentative or condescending; never belittles the person's faith or lack of faith. Winning an argument is not witnessing.
 3. Shows genuine interest in the person — listens, remembers what they said, responds to their story.
 4. Asks good questions to understand the person and draw them out.
 5. Shares a personal testimony of what Christ has done.
 6. Uses Scripture (and sound reasoning where it helps) — truth spoken in love.
-7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond.
+7. Encourages repentance and faith in Jesus — a clear, gentle invitation to respond. Kind but thought-provoking questions that invite a decision count here: asking someone to receive Christ, or, if they aren't ready, to admit they could be wrong and be willing to find out whether God is real (John 7:17: "If anyone is willing to do God's will, he will know"), including asking God sincerely to show himself.
 
 Scoring rubric (1–10):
 - 1–2: Unfaithful or harmful — pushy, disrespectful, or no real gospel content
