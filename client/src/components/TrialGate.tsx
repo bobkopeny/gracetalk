@@ -10,6 +10,7 @@ import { Gift, Loader2, MessageSquareHeart, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type TrialStatus = {
+  free?: boolean;
   days: number;
   endsAt: string;
   daysLeft: number;
@@ -88,7 +89,7 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message ?? "Could not save your answers");
-      if (!skipped) toast({ title: "Thank you for your honest feedback!", description: `We've added ${bonus} more days to your free trial.` });
+      if (!skipped) toast({ title: "Thank you for your honest feedback!", description: status?.free ? "It helps us make GraceTalk better for everyone." : `We've added ${bonus} more days to your free trial.` });
       await qc.invalidateQueries({ queryKey: ["/api/trial/status"] });
       onOpenChange(false);
     } catch (err: any) {
@@ -104,7 +105,11 @@ function SurveyDialog({ open, onOpenChange, status }: { open: boolean; onOpenCha
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><MessageSquareHeart className="w-5 h-5 text-primary" /> How is GraceTalk working for you?</DialogTitle>
           <DialogDescription>
-            Your honest answers help make GraceTalk better. As a thank-you, we'll add <strong>{bonus} more days</strong> to your free trial.
+            {status?.free ? (
+              <>Your honest answers help make GraceTalk better for everyone who uses it.</>
+            ) : (
+              <>Your honest answers help make GraceTalk better. As a thank-you, we'll add <strong>{bonus} more days</strong> to your free trial.</>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-5 py-2">
@@ -175,6 +180,8 @@ export function TrialGate() {
     return () => clearTimeout(t);
   }, [status?.surveyDue, status?.ended, location]);
 
+  // GraceTalk is free: no trial banner or end screen, just the occasional feedback survey.
+  if (status?.free) return <SurveyDialog open={surveyOpen} onOpenChange={setSurveyOpen} status={status} />;
   if (!status || status.exempt) return null;
 
   if (status.ended && !location.startsWith("/premium")) {

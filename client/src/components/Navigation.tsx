@@ -16,7 +16,6 @@ export function Navigation() {
     { href: "/training", label: "Training", icon: GraduationCap },
     { href: "/my-stats", label: "My Stats", icon: BarChart2 },
     { href: "/history", label: "History", icon: BookOpen },
-    { href: "/premium", label: "Premium", icon: Crown },
   ];
 
   return (
